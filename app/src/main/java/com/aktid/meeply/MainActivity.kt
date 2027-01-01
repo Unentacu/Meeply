@@ -5,9 +5,6 @@
 
 package com.aktid.meeply
 
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.offset
 import android.content.ContentResolver
 import android.content.Context
 import android.graphics.Bitmap
@@ -25,8 +22,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -38,6 +33,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
@@ -55,6 +51,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -103,9 +100,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -121,9 +117,9 @@ import androidx.compose.ui.unit.sp
 import com.aktid.meeply.ui.theme.MyComposeApplicationTheme
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -154,16 +150,16 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -178,8 +174,7 @@ private val RedColor = Color(0xFFFF303F)
 private val AvatarBackground = Color(0xFFD4D6DA)
 private val SoftBlueColor = Color(0xFFE3ECFC)
 
-private const val DEFAULT_SERVER_URL = "http://192.168.100.10:9000"
-private const val PREFS_NAME = "meeply_settings"
+private const val DEFAULT_SERVER_URL = "https://desktop-usombsc.tail2bc0a0.ts.net/"
 private const val PREF_SERVER_URL = "server_url"
 
 private const val PREF_USER = "logged_user"
@@ -192,8 +187,6 @@ private const val MULTIPLAYER_BUCKET = "maple-multiplayer"
 private const val S3_REGION = "us-east-1"
 private const val PBKDF2_ITERATIONS = 150000
 
-// Temporary development credentials supplied for this test build.
-// Do not publish an APK containing privileged S3 credentials.
 private const val S3_ACCESS_KEY = "q96APiIv0vIYSwjmkxW9"
 private const val S3_SECRET_KEY = "tarema36129hfnvkjALREADY378th"
 
@@ -488,8 +481,7 @@ private fun JSONObject.imageItems(): List<JSONObject> =
 
 // Имя drawable: нижний регистр, без пробелов, не начинается с цифры
 private fun drawableName(raw: String): String {
-    val clean =
-        raw.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{Nd}_]+"), "_").trim('_')
+    val clean = raw.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{Nd}_]+"), "_").trim('_')
     return when {
         clean.isEmpty() -> "drawable"
         clean.first().isDigit() || clean == "none" || clean == "default" -> "d_$clean"
@@ -704,8 +696,7 @@ private fun deleteImageIfUnused(path: String?, objects: List<GameObject>, except
 
 // Удаляет картинки проекта, которые не нужны остальным проектам
 private fun deleteProjectFiles(doomed: GameProject, rest: List<GameProject>) {
-    fun paths(p: GameProject) =
-        p.objects.mapNotNull { it.imagePath } + p.drawables.map { it.path }
+    fun paths(p: GameProject) = p.objects.mapNotNull { it.imagePath } + p.drawables.map { it.path }
     val used = rest.flatMap { paths(it) }.toSet()
     paths(doomed).distinct().filterNot { it in used }.forEach { File(it).delete() }
 }
@@ -714,7 +705,14 @@ private fun deleteProjectFiles(doomed: GameProject, rest: List<GameProject>) {
 private val deleteScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 private var deletingGames by mutableStateOf(emptySet<String>())
 
+
+private const val PREFS_NAME = "MeeplyPrefs"
+
+
 class MainActivity : ComponentActivity() {
+
+    
+
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -867,7 +865,8 @@ fun MeeplyApp() {
                     GamesScreen(
                         projects = visibleProjects,
                         onImport = { game, owner ->
-                            // Свою игру возвращаем под старым id, чтобы повторная загрузка её обновила
+                            // Свою игру возвращаем под старым id, чтобы повторная загрузка её
+                            // обновила
                             val original = game.id.removePrefix("server:").removePrefix("$owner-")
                             val id =
                                 if (owner == user && projects.none { it.id == original }) original
@@ -901,7 +900,9 @@ fun MeeplyApp() {
                             projects
                                 .find { it.id == id }
                                 ?.let { doomed ->
-                                    doomed.owner?.let { CloudState.setDeleted(context, it, id, true) }
+                                    doomed.owner?.let {
+                                        CloudState.setDeleted(context, it, id, true)
+                                    }
                                     val rest = projects.filterNot { it.id == id }
                                     commit(rest)
                                     deleteProjectFiles(doomed, rest)
@@ -914,9 +915,16 @@ fun MeeplyApp() {
                                 .find { it.id == id }
                                 ?.let { source ->
                                     var number = 2
-                                    while (projects.any { it.name == "${source.name} $number" }) number++
+                                    while (
+                                        projects.any { it.name == "${source.name} $number" }
+                                    ) number++
                                     val copy =
-                                        copyToSandbox(context, source, UUID.randomUUID().toString(), user)
+                                        copyToSandbox(
+                                            context,
+                                            source,
+                                            UUID.randomUUID().toString(),
+                                            user,
+                                        )
                                     commit(projects + copy.copy(name = "${source.name} $number"))
                                 }
                         },
@@ -1717,7 +1725,9 @@ private fun MeeplyHomeScreen(
 
 private sealed class GamesDialog {
     object Upload : GamesDialog()
+
     data class Menu(val game: ServerGame) : GamesDialog()
+
     data class Confirm(val game: ServerGame) : GamesDialog()
 }
 
@@ -1732,8 +1742,7 @@ private fun GamesScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val preferences = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
-    val serverUrl =
-        preferences.getString(PREF_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
+    val serverUrl = preferences.getString(PREF_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
     val username = preferences.getString(PREF_USER, null)
     val credentials = remember { S3Credentials(S3_ACCESS_KEY, S3_SECRET_KEY) }
 
@@ -1802,7 +1811,11 @@ private fun GamesScreen(
                                 runTask {
                                     val (removed, left) =
                                         withContext(Dispatchers.IO) {
-                                            MeeplyS3.cleanLeftovers(serverUrl, credentials, username)
+                                            MeeplyS3.cleanLeftovers(
+                                                serverUrl,
+                                                credentials,
+                                                username,
+                                            )
                                         }
                                     if (removed > 0 || left > 0) {
                                         Toast.makeText(
@@ -1830,7 +1843,12 @@ private fun GamesScreen(
                     }
                     Spacer(Modifier.width(10.dp))
                     SquareButton(onClick = { open(GamesDialog.Upload) }) {
-                        Text("L", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "L",
+                            color = Color.White,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                     Spacer(Modifier.width(16.dp))
                 }
@@ -1894,9 +1912,12 @@ private fun GamesScreen(
                                     .map { GameProject(it.id, it.name) },
                             modifier = Modifier.fillMaxSize(),
                             subtitle = { tile ->
-                                games.find { it.id == tile.id }?.owner?.let {
-                                    if (it == username) "от $it (you)" else "от $it"
-                                }
+                                games
+                                    .find { it.id == tile.id }
+                                    ?.owner
+                                    ?.let {
+                                        if (it == username) "от $it (you)" else "от $it"
+                                    }
                             },
                         ) { id ->
                             games.find { it.id == id }?.let { open(GamesDialog.Menu(it)) }
@@ -1998,15 +2019,28 @@ private fun GamesScreen(
                             deleteScope.launch {
                                 try {
                                     withContext(Dispatchers.IO) {
-                                        MeeplyS3.deleteGame(serverUrl, credentials, game.id, username)
+                                        MeeplyS3.deleteGame(
+                                            serverUrl,
+                                            credentials,
+                                            game.id,
+                                            username,
+                                        )
                                     }
                                     games = games.filterNot { it.id == game.id }
-                                    Toast.makeText(app, "«${game.name}» удалена", Toast.LENGTH_SHORT)
+                                    Toast.makeText(
+                                            app,
+                                            "«${game.name}» удалена",
+                                            Toast.LENGTH_SHORT,
+                                        )
                                         .show()
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    Toast.makeText(app, e.message ?: "Ошибка сервера", Toast.LENGTH_LONG)
+                                    Toast.makeText(
+                                            app,
+                                            e.message ?: "Ошибка сервера",
+                                            Toast.LENGTH_LONG,
+                                        )
                                         .show()
                                     reload++
                                 } finally {
@@ -2031,8 +2065,11 @@ private fun GamesScreen(
 
 private sealed class SandboxDialog {
     object Create : SandboxDialog()
+
     data class Menu(val id: String) : SandboxDialog()
+
     data class Rename(val id: String) : SandboxDialog()
+
     data class Delete(val id: String) : SandboxDialog()
 }
 
@@ -2174,8 +2211,7 @@ private fun ProjectGrid(
     ) {
         items(projects, key = { it.id }) { project ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                val symbol =
-                    String(Character.toChars(project.name.codePointAt(0))).uppercase()
+                val symbol = String(Character.toChars(project.name.codePointAt(0))).uppercase()
                 ActionButton(
                     text = symbol,
                     modifier = Modifier.size(84.dp),
@@ -2240,8 +2276,7 @@ private class Camera {
     var zoom by mutableStateOf(1f)
 
     fun applyLimits(settings: ProjectSettings) {
-        zoom =
-            if (settings.zoomEnabled) zoom.coerceIn(settings.minZoom, settings.maxZoom) else 1f
+        zoom = if (settings.zoomEnabled) zoom.coerceIn(settings.minZoom, settings.maxZoom) else 1f
         if (!settings.panEnabled) {
             x = 0.5f
             y = 0.5f
@@ -2271,12 +2306,20 @@ private class LiveInterpolator {
     fun push(x: Float, y: Float) {
         val now = System.nanoTime()
         if (!initialized) {
-            prevX = x; prevY = y; prevT = now
-            nextX = x; nextY = y; nextT = now + 1
+            prevX = x
+            prevY = y
+            prevT = now
+            nextX = x
+            nextY = y
+            nextT = now + 1
             initialized = true
         } else if (x != nextX || y != nextY) {
-            prevX = nextX; prevY = nextY; prevT = nextT
-            nextX = x; nextY = y; nextT = now
+            prevX = nextX
+            prevY = nextY
+            prevT = nextT
+            nextX = x
+            nextY = y
+            nextT = now
         }
     }
 
@@ -2330,18 +2373,44 @@ private fun perspectiveMatrix(
 private fun snap(value: Float, step: Float): Float = (value / step).roundToInt() * step
 
 // К сетке приклеивается якорная точка объекта (центр или сторона)
-private fun snapByAnchor(o: GameObject, x: Float, y: Float, stepX: Float, stepY: Float): Pair<Float, Float> {
+private fun snapByAnchor(
+    o: GameObject,
+    x: Float,
+    y: Float,
+    stepX: Float,
+    stepY: Float,
+): Pair<Float, Float> {
     val halfW = o.width * o.scaleX / 2f
     val halfH = o.height * o.scaleY / 2f
     var cx = x + o.width / 2f
     var cy = y + o.height / 2f
     // Точка внутри клетки, по которой выбираем клетку
-    val px = when (o.anchor) { "left" -> cx - halfW + stepX / 2f; "right" -> cx + halfW - stepX / 2f; else -> cx }
-    val py = when (o.anchor) { "top" -> cy - halfH + stepY / 2f; "bottom" -> cy + halfH - stepY / 2f; else -> cy }
+    val px =
+        when (o.anchor) {
+            "left" -> cx - halfW + stepX / 2f
+            "right" -> cx + halfW - stepX / 2f
+            else -> cx
+        }
+    val py =
+        when (o.anchor) {
+            "top" -> cy - halfH + stepY / 2f
+            "bottom" -> cy + halfH - stepY / 2f
+            else -> cy
+        }
     val cellX = floor(px / stepX) * stepX
     val cellY = floor(py / stepY) * stepY
-    cx = when (o.anchor) { "left" -> cellX + halfW; "right" -> cellX + stepX - halfW; else -> cellX + stepX / 2f }
-    cy = when (o.anchor) { "top" -> cellY + halfH; "bottom" -> cellY + stepY - halfH; else -> cellY + stepY / 2f }
+    cx =
+        when (o.anchor) {
+            "left" -> cellX + halfW
+            "right" -> cellX + stepX - halfW
+            else -> cellX + stepX / 2f
+        }
+    cy =
+        when (o.anchor) {
+            "top" -> cellY + halfH
+            "bottom" -> cellY + stepY - halfH
+            else -> cellY + stepY / 2f
+        }
     return (cx - o.width / 2f) to (cy - o.height / 2f)
 }
 
@@ -2445,361 +2514,381 @@ private fun GameScene(
         }
 
     Box(Modifier.fillMaxSize()) {
-    Canvas(
-        modifier =
-            Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
-                forEachGesture {
-                    awaitPointerEventScope {
-                        val down = awaitFirstDown()
-                        val baseCell = 64.dp.toPx()
-                        fun cell() = baseCell * camera.zoom
-                        fun screenCenter() = Offset(size.width / 2f, size.height / 2f)
+        Canvas(
+            modifier =
+                Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
+                    forEachGesture {
+                        awaitPointerEventScope {
+                            val down = awaitFirstDown()
+                            val baseCell = 64.dp.toPx()
+                            fun cell() = baseCell * camera.zoom
+                            fun screenCenter() = Offset(size.width / 2f, size.height / 2f)
 
-                        // Касания переводим из экрана в плоскость сцены (важно для 3D)
-                        val inverse = android.graphics.Matrix()
-                        perspectiveMatrix(
-                                currentProject.settings,
-                                size.width.toFloat(),
-                                size.height.toFloat(),
-                            )
-                            .apply {
-                                postRotate(currentAngle, size.width / 2f, size.height / 2f)
-                            }
-                            .invert(inverse)
-                        fun toPlane(point: Offset): Offset {
-                            val values = floatArrayOf(point.x, point.y)
-                            inverse.mapPoints(values)
-                            return Offset(values[0], values[1])
-                        }
-
-                        val start = toPlane(down.position)
-                        val worldX = camera.x + (start.x - screenCenter().x) / cell()
-                        val worldY = camera.y + (start.y - screenCenter().y) / cell()
-                        val manual = currentManualId
-                        val hit =
-                            currentProject.objects.sortedBy { it.layer }.lastOrNull {
-                                (manual.isEmpty() || it.id == manual) && it.contains(worldX, worldY)
-                            }
-                        val canDrag =
-                            !currentLocked && hit != null && (manual.isNotEmpty() || hit.draggable)
-
-                        // Удержание 200 мс открывает меню объекта (только в редакторе)
-                        var longPressed = false
-                        var longPressJob =
-                            if (editor && manual.isEmpty() && hit != null) {
-                                scope.launch {
-                                    delay(200)
-                                    longPressed = true
-                                    currentOnLongPress(hit.id)
-                                }
-                            } else {
-                                null
-                            }
-
-                        var multiTouch = false
-                        var movedFar = false
-                        var knobPointer: androidx.compose.ui.input.pointer.PointerId? = null
-                        var knobStartY = 0f
-                        var baseAngle = 0f
-                        var released = false
-
-                        fun pan(delta: Offset) {
-                            if (!currentProject.settings.panEnabled) return
-                            camera.x -= delta.x / cell()
-                            camera.y -= delta.y / cell()
-                            camera.applyLimits(currentProject.settings)
-                        }
-
-                        fun finishDrag() {
-                            val state = drag ?: return
-                            val target = currentProject.objects.find { it.id == state.id }
-                            if (target != null) {
-                                val settings = currentProject.settings
-                                val angle = dragAngle
-                                val (newX, newY) =
-                                    if (target.snapToGrid) {
-                                        snapByAnchor(
-                                            target,
-                                            state.x,
-                                            state.y,
-                                            settings.gridWidth,
-                                            settings.gridHeight,
-                                        )
-                                    } else {
-                                        state.x to state.y
-                                    }
-                                if (angle != null) currentOnRotated(state.id, angle)
-                                settleOffset = Offset(state.x - newX, state.y - newY)
-                                scope.launch {
-                                    settle.snapTo(1f)
-                                    settle.animateTo(0f, tween(150))
-                                }
-                                currentOnDragMove(null)
-                                currentOnMoved(state.id, newX, newY)
-                            }
-                            drag = null
-                            dragAngle = null
-                            knobShift = 0f
-                        }
-
-                        do {
-                            val event = awaitPointerEvent()
-                            // Второй палец на квадрате R крутит перетаскиваемую фигуру
-                            val turning =
-                                drag?.let { d -> currentProject.objects.find { it.id == d.id } }
-                            if (!editor && turning?.rotatable == true && knobPointer == null) {
-                                val reach = 48.dp.toPx()
-                                event.changes
-                                    .firstOrNull {
-                                        it.id != down.id && it.pressed && !it.previousPressed &&
-                                            abs(it.position.x - (size.width - reach)) <= reach &&
-                                            abs(it.position.y - size.height / 2f) <= reach
-                                    }
-                                    ?.let {
-                                        knobPointer = it.id
-                                        knobStartY = it.position.y
-                                        baseAngle = dragAngle ?: turning.rotation
-                                    }
-                            }
-                            val knob = event.changes.find { it.id == knobPointer }
-                            if (knob != null && knob.pressed && drag != null) {
-                                val limit = 150.dp.toPx()
-                                knobShift = (knob.position.y - knobStartY).coerceIn(-limit, limit)
-                                // 1.2 градуса на 1dp: вниз по часовой, вверх против
-                                dragAngle = (baseAngle + knobShift / 1.dp.toPx() * 1.2f) % 360f
-                            } else if (knob != null && !knob.pressed) {
-                                knobPointer = null
-                                knobShift = 0f
-                            }
-                            if (drag != null && event.changes.none { it.id == down.id && it.pressed }) {
-                                finishDrag()
-                                released = true
-                            }
-                            val pressed =
-                                event.changes.filter { it.pressed && it.id != knobPointer }
-
-                            val first = pressed.firstOrNull()
-                            if (
-                                first != null &&
-                                    (first.position - down.position).getDistance() >
-                                        viewConfiguration.touchSlop
-                            ) {
-                                movedFar = true
-                            }
-                            if (
-                                !longPressed &&
-                                    (pressed.size != 1 ||
-                                        first == null ||
-                                        (first.position - down.position).getDistance() >
-                                            viewConfiguration.touchSlop)
-                            ) {
-                                longPressJob?.cancel()
-                                longPressJob = null
-                            }
-                            // Пока ждём удержание или меню уже открыто, поле не двигаем
-                            val waiting = longPressed || longPressJob != null
-
-                            // Зум и пан работают только вне перетаскивания:
-                            // второй палец во время drag не отменяет перетаскивание
-                            if (!waiting && pressed.size >= 2 && drag == null) {
-                                multiTouch = true
-                                val settings = currentProject.settings
-                                val centroid = toPlane(event.calculateCentroid())
-                                pan(
-                                    centroid -
-                                        toPlane(event.calculateCentroid(useCurrent = false))
+                            // Касания переводим из экрана в плоскость сцены (важно для 3D)
+                            val inverse = android.graphics.Matrix()
+                            perspectiveMatrix(
+                                    currentProject.settings,
+                                    size.width.toFloat(),
+                                    size.height.toFloat(),
                                 )
-                                if (settings.zoomEnabled) {
-                                    val focus = centroid - screenCenter()
-                                    val anchorX = camera.x + focus.x / cell()
-                                    val anchorY = camera.y + focus.y / cell()
-                                    camera.zoom =
-                                        (camera.zoom * event.calculateZoom())
-                                            .coerceIn(settings.minZoom, settings.maxZoom)
-                                    if (settings.panEnabled) {
-                                        camera.x = anchorX - focus.x / cell()
-                                        camera.y = anchorY - focus.y / cell()
-                                    }
-                                    camera.applyLimits(settings)
+                                .apply {
+                                    postRotate(currentAngle, size.width / 2f, size.height / 2f)
                                 }
-                            } else if (!waiting && !released && first != null) {
-                                if (!multiTouch && hit != null && canDrag) {
-                                    val raw = first.position - down.position
-                                    if (
-                                        drag != null ||
-                                            raw.getDistance() > viewConfiguration.touchSlop
-                                    ) {
-                                        val moved = toPlane(first.position) - start
-                                        if (drag == null) currentOnDragStart(hit.id)
-                                        liftedId = hit.id
-                                        drag =
-                                            DragState(
-                                                hit.id,
-                                                hit.x + moved.x / cell(),
-                                                hit.y + moved.y / cell(),
-                                            )
-                                        currentOnDragMove(drag)
+                                .invert(inverse)
+                            fun toPlane(point: Offset): Offset {
+                                val values = floatArrayOf(point.x, point.y)
+                                inverse.mapPoints(values)
+                                return Offset(values[0], values[1])
+                            }
+
+                            val start = toPlane(down.position)
+                            val worldX = camera.x + (start.x - screenCenter().x) / cell()
+                            val worldY = camera.y + (start.y - screenCenter().y) / cell()
+                            val manual = currentManualId
+                            val hit =
+                                currentProject.objects
+                                    .sortedBy { it.layer }
+                                    .lastOrNull {
+                                        (manual.isEmpty() || it.id == manual) &&
+                                            it.contains(worldX, worldY)
+                                    }
+                            val canDrag =
+                                !currentLocked &&
+                                    hit != null &&
+                                    (manual.isNotEmpty() || hit.draggable)
+
+                            // Удержание 200 мс открывает меню объекта (только в редакторе)
+                            var longPressed = false
+                            var longPressJob =
+                                if (editor && manual.isEmpty() && hit != null) {
+                                    scope.launch {
+                                        delay(200)
+                                        longPressed = true
+                                        currentOnLongPress(hit.id)
                                     }
                                 } else {
-                                    pan(toPlane(first.position) - toPlane(first.previousPosition))
+                                    null
                                 }
-                            }
-                            event.changes.forEach { it.consume() }
-                        } while (event.changes.any { it.pressed })
 
-                        longPressJob?.cancel()
-                        finishDrag()
-                        if (!editor && !currentLocked && hit != null && !multiTouch && !movedFar) {
-                            currentOnTap(hit.id)
+                            var multiTouch = false
+                            var movedFar = false
+                            var knobPointer: androidx.compose.ui.input.pointer.PointerId? = null
+                            var knobStartY = 0f
+                            var baseAngle = 0f
+                            var released = false
+
+                            fun pan(delta: Offset) {
+                                if (!currentProject.settings.panEnabled) return
+                                camera.x -= delta.x / cell()
+                                camera.y -= delta.y / cell()
+                                camera.applyLimits(currentProject.settings)
+                            }
+
+                            fun finishDrag() {
+                                val state = drag ?: return
+                                val target = currentProject.objects.find { it.id == state.id }
+                                if (target != null) {
+                                    val settings = currentProject.settings
+                                    val angle = dragAngle
+                                    val (newX, newY) =
+                                        if (target.snapToGrid) {
+                                            snapByAnchor(
+                                                target,
+                                                state.x,
+                                                state.y,
+                                                settings.gridWidth,
+                                                settings.gridHeight,
+                                            )
+                                        } else {
+                                            state.x to state.y
+                                        }
+                                    if (angle != null) currentOnRotated(state.id, angle)
+                                    settleOffset = Offset(state.x - newX, state.y - newY)
+                                    scope.launch {
+                                        settle.snapTo(1f)
+                                        settle.animateTo(0f, tween(150))
+                                    }
+                                    currentOnDragMove(null)
+                                    currentOnMoved(state.id, newX, newY)
+                                }
+                                drag = null
+                                dragAngle = null
+                                knobShift = 0f
+                            }
+
+                            do {
+                                val event = awaitPointerEvent()
+                                // Второй палец на квадрате R крутит перетаскиваемую фигуру
+                                val turning = drag?.let { d ->
+                                    currentProject.objects.find { it.id == d.id }
+                                }
+                                if (!editor && turning?.rotatable == true && knobPointer == null) {
+                                    val reach = 48.dp.toPx()
+                                    event.changes
+                                        .firstOrNull {
+                                            it.id != down.id &&
+                                                it.pressed &&
+                                                !it.previousPressed &&
+                                                abs(it.position.x - (size.width - reach)) <=
+                                                    reach &&
+                                                abs(it.position.y - size.height / 2f) <= reach
+                                        }
+                                        ?.let {
+                                            knobPointer = it.id
+                                            knobStartY = it.position.y
+                                            baseAngle = dragAngle ?: turning.rotation
+                                        }
+                                }
+                                val knob = event.changes.find { it.id == knobPointer }
+                                if (knob != null && knob.pressed && drag != null) {
+                                    val limit = 150.dp.toPx()
+                                    knobShift =
+                                        (knob.position.y - knobStartY).coerceIn(-limit, limit)
+                                    // 1.2 градуса на 1dp: вниз по часовой, вверх против
+                                    dragAngle = (baseAngle + knobShift / 1.dp.toPx() * 1.2f) % 360f
+                                } else if (knob != null && !knob.pressed) {
+                                    knobPointer = null
+                                    knobShift = 0f
+                                }
+                                if (
+                                    drag != null &&
+                                        event.changes.none { it.id == down.id && it.pressed }
+                                ) {
+                                    finishDrag()
+                                    released = true
+                                }
+                                val pressed =
+                                    event.changes.filter { it.pressed && it.id != knobPointer }
+
+                                val first = pressed.firstOrNull()
+                                if (
+                                    first != null &&
+                                        (first.position - down.position).getDistance() >
+                                            viewConfiguration.touchSlop
+                                ) {
+                                    movedFar = true
+                                }
+                                if (
+                                    !longPressed &&
+                                        (pressed.size != 1 ||
+                                            first == null ||
+                                            (first.position - down.position).getDistance() >
+                                                viewConfiguration.touchSlop)
+                                ) {
+                                    longPressJob?.cancel()
+                                    longPressJob = null
+                                }
+                                // Пока ждём удержание или меню уже открыто, поле не двигаем
+                                val waiting = longPressed || longPressJob != null
+
+                                // Зум и пан работают только вне перетаскивания:
+                                // второй палец во время drag не отменяет перетаскивание
+                                if (!waiting && pressed.size >= 2 && drag == null) {
+                                    multiTouch = true
+                                    val settings = currentProject.settings
+                                    val centroid = toPlane(event.calculateCentroid())
+                                    pan(
+                                        centroid -
+                                            toPlane(event.calculateCentroid(useCurrent = false))
+                                    )
+                                    if (settings.zoomEnabled) {
+                                        val focus = centroid - screenCenter()
+                                        val anchorX = camera.x + focus.x / cell()
+                                        val anchorY = camera.y + focus.y / cell()
+                                        camera.zoom =
+                                            (camera.zoom * event.calculateZoom()).coerceIn(
+                                                settings.minZoom,
+                                                settings.maxZoom,
+                                            )
+                                        if (settings.panEnabled) {
+                                            camera.x = anchorX - focus.x / cell()
+                                            camera.y = anchorY - focus.y / cell()
+                                        }
+                                        camera.applyLimits(settings)
+                                    }
+                                } else if (!waiting && !released && first != null) {
+                                    if (!multiTouch && hit != null && canDrag) {
+                                        val raw = first.position - down.position
+                                        if (
+                                            drag != null ||
+                                                raw.getDistance() > viewConfiguration.touchSlop
+                                        ) {
+                                            val moved = toPlane(first.position) - start
+                                            if (drag == null) currentOnDragStart(hit.id)
+                                            liftedId = hit.id
+                                            drag =
+                                                DragState(
+                                                    hit.id,
+                                                    hit.x + moved.x / cell(),
+                                                    hit.y + moved.y / cell(),
+                                                )
+                                            currentOnDragMove(drag)
+                                        }
+                                    } else {
+                                        pan(
+                                            toPlane(first.position) -
+                                                toPlane(first.previousPosition)
+                                        )
+                                    }
+                                }
+                                event.changes.forEach { it.consume() }
+                            } while (event.changes.any { it.pressed })
+
+                            longPressJob?.cancel()
+                            finishDrag()
+                            if (
+                                !editor && !currentLocked && hit != null && !multiTouch && !movedFar
+                            ) {
+                                currentOnTap(hit.id)
+                            }
                         }
                     }
                 }
-            }
-    ) {
-        val settings = project.settings
-        val background = Color(settings.background)
-        drawRect(background)
+        ) {
+            val settings = project.settings
+            val background = Color(settings.background)
+            drawRect(background)
 
-        val matrix = perspectiveMatrix(settings, size.width, size.height)
-        matrix.postRotate(cameraAngle, size.width / 2f, size.height / 2f)
-        // Какая часть плоскости видна на экране (для сетки)
-        val corners =
-            floatArrayOf(0f, 0f, size.width, 0f, size.width, size.height, 0f, size.height)
-        val inverse = android.graphics.Matrix()
-        matrix.invert(inverse)
-        inverse.mapPoints(corners)
-        val left = minOf(corners[0], corners[2], corners[4], corners[6])
-        val right = maxOf(corners[0], corners[2], corners[4], corners[6])
-        val top = minOf(corners[1], corners[3], corners[5], corners[7])
-        val bottom = maxOf(corners[1], corners[3], corners[5], corners[7])
+            val matrix = perspectiveMatrix(settings, size.width, size.height)
+            matrix.postRotate(cameraAngle, size.width / 2f, size.height / 2f)
+            // Какая часть плоскости видна на экране (для сетки)
+            val corners =
+                floatArrayOf(0f, 0f, size.width, 0f, size.width, size.height, 0f, size.height)
+            val inverse = android.graphics.Matrix()
+            matrix.invert(inverse)
+            inverse.mapPoints(corners)
+            val left = minOf(corners[0], corners[2], corners[4], corners[6])
+            val right = maxOf(corners[0], corners[2], corners[4], corners[6])
+            val top = minOf(corners[1], corners[3], corners[5], corners[7])
+            val bottom = maxOf(corners[1], corners[3], corners[5], corners[7])
 
-        val native = drawContext.canvas.nativeCanvas
-        val saved = native.save()
-        native.concat(matrix)
+            val native = drawContext.canvas.nativeCanvas
+            val saved = native.save()
+            native.concat(matrix)
 
-        val cell = 64.dp.toPx() * camera.zoom
-        fun screenX(worldX: Float) = size.width / 2f + (worldX - camera.x) * cell
-        fun screenY(worldY: Float) = size.height / 2f + (worldY - camera.y) * cell
+            val cell = 64.dp.toPx() * camera.zoom
+            fun screenX(worldX: Float) = size.width / 2f + (worldX - camera.x) * cell
+            fun screenY(worldY: Float) = size.height / 2f + (worldY - camera.y) * cell
 
-        if (editor) {
-            val lineColor =
-                if (background.luminance() > 0.4f) Color.Black.copy(alpha = 0.18f)
-                else Color.White.copy(alpha = 0.14f)
-            val stepX = settings.gridWidth
-            val stepY = settings.gridHeight
-            // Слишком плотную сетку не рисуем, чтобы не тормозило
-            if (stepX * cell >= 4f) {
-                val from = floor((camera.x + (left - size.width / 2f) / cell) / stepX).toInt()
-                val to = ceil((camera.x + (right - size.width / 2f) / cell) / stepX).toInt()
-                for (i in from..to) {
-                    val px = screenX(i * stepX)
-                    drawLine(lineColor, Offset(px, top), Offset(px, bottom), 1.dp.toPx())
+            if (editor) {
+                val lineColor =
+                    if (background.luminance() > 0.4f) Color.Black.copy(alpha = 0.18f)
+                    else Color.White.copy(alpha = 0.14f)
+                val stepX = settings.gridWidth
+                val stepY = settings.gridHeight
+                // Слишком плотную сетку не рисуем, чтобы не тормозило
+                if (stepX * cell >= 4f) {
+                    val from = floor((camera.x + (left - size.width / 2f) / cell) / stepX).toInt()
+                    val to = ceil((camera.x + (right - size.width / 2f) / cell) / stepX).toInt()
+                    for (i in from..to) {
+                        val px = screenX(i * stepX)
+                        drawLine(lineColor, Offset(px, top), Offset(px, bottom), 1.dp.toPx())
+                    }
                 }
-            }
-            if (stepY * cell >= 4f) {
-                val from = floor((camera.y + (top - size.height / 2f) / cell) / stepY).toInt()
-                val to = ceil((camera.y + (bottom - size.height / 2f) / cell) / stepY).toInt()
-                for (i in from..to) {
-                    val py = screenY(i * stepY)
-                    drawLine(lineColor, Offset(left, py), Offset(right, py), 1.dp.toPx())
+                if (stepY * cell >= 4f) {
+                    val from = floor((camera.y + (top - size.height / 2f) / cell) / stepY).toInt()
+                    val to = ceil((camera.y + (bottom - size.height / 2f) / cell) / stepY).toInt()
+                    for (i in from..to) {
+                        val py = screenY(i * stepY)
+                        drawLine(lineColor, Offset(left, py), Offset(right, py), 1.dp.toPx())
+                    }
                 }
-            }
-            settings.maxRadius?.let { radius ->
-                drawCircle(
-                    color = BlueColor,
-                    radius = radius * cell,
-                    center = Offset(screenX(0.5f), screenY(0.5f)),
-                    style = Stroke(2.dp.toPx()),
-                )
-            }
-        }
-
-        // Чем больше слой, тем выше. Перетаскиваемый поднимается только внутри своего слоя
-        val ordered =
-            project.objects.sortedWith(
-                compareBy<GameObject> { it.layer }
-                    .thenBy { if (it.id == liftedId || it.id in remoteIds) 1 else 0 }
-            )
-        ordered.forEach { item ->
-            val dragged = drag?.takeIf { it.id == item.id }
-            val settling = if (item.id == liftedId) settle.value else 0f
-            val remote = dragged == null && item.id in remoteIds
-            val remotePos = if (remote) remoteInterpolators[item.id]?.at(remoteTick) else null
-            val x = dragged?.x ?: remotePos?.x ?: item.x + settleOffset.x * settling
-            val y = dragged?.y ?: remotePos?.y ?: item.y + settleOffset.y * settling
-            val grow =
-                when {
-                    !item.growOnPick -> 1f
-                    remote -> remoteLift
-                    item.id == liftedId -> lift
-                    else -> 1f
-                }
-            val pop = if (item.id == newObjectId) appear.value else 1f
-            val objectWidth = cell * item.width * item.scaleX * grow * pop
-            val objectHeight = cell * item.height * item.scaleY * grow * pop
-            val center =
-                Offset(
-                    screenX(x + item.width / 2f + item.offsetX),
-                    screenY(y + item.height / 2f + item.offsetY),
-                )
-            val corner = Offset(center.x - objectWidth / 2f, center.y - objectHeight / 2f)
-            val texture = textures[item.drawable] ?: item.imagePath
-            val image = texture?.let { images[it] }
-
-            rotate(if (dragged != null) dragAngle ?: item.rotation else item.rotation, center) {
-            if (image != null) {
-                // Вписываем в клетку, а потом тянем по X и Y отдельно
-                val ratio =
-                    min(cell * item.width / image.width, cell * item.height / image.height)
-                val width = image.width * ratio * item.scaleX * grow * pop
-                val height = image.height * ratio * item.scaleY * grow * pop
-                drawImage(
-                    image = image,
-                    dstOffset =
-                        IntOffset(
-                            (center.x - width / 2f).roundToInt(),
-                            (center.y - height / 2f).roundToInt(),
-                        ),
-                    dstSize = IntSize(width.roundToInt(), height.roundToInt()),
-                )
-            } else if (texture == null) {
-                drawRect(
-                    color = Color.White,
-                    topLeft = corner,
-                    size = Size(objectWidth, objectHeight),
-                )
-            }
-            if (item.id == manualId) {
-                drawRect(
-                    color = BlueColor,
-                    topLeft = corner,
-                    size = Size(objectWidth, objectHeight),
-                    style = Stroke(3.dp.toPx()),
-                )
-            }
-            }
-
-            // В редакторе показываем, где объект находится на самом деле
-            if (editor && (item.offsetX != 0f || item.offsetY != 0f)) {
-                val realCenter =
-                    Offset(screenX(x + item.width / 2f), screenY(y + item.height / 2f))
-                rotate(item.rotation, realCenter) {
-                    drawRect(
-                        color = BlueColor.copy(alpha = 0.7f),
-                        topLeft =
-                            Offset(
-                                realCenter.x - objectWidth / 2f,
-                                realCenter.y - objectHeight / 2f,
-                            ),
-                        size = Size(objectWidth, objectHeight),
-                        style = Stroke(1.5.dp.toPx()),
+                settings.maxRadius?.let { radius ->
+                    drawCircle(
+                        color = BlueColor,
+                        radius = radius * cell,
+                        center = Offset(screenX(0.5f), screenY(0.5f)),
+                        style = Stroke(2.dp.toPx()),
                     )
                 }
             }
-        }
 
-        native.restoreToCount(saved)
-    }
+            // Чем больше слой, тем выше. Перетаскиваемый поднимается только внутри своего слоя
+            val ordered =
+                project.objects.sortedWith(
+                    compareBy<GameObject> { it.layer }
+                        .thenBy { if (it.id == liftedId || it.id in remoteIds) 1 else 0 }
+                )
+            ordered.forEach { item ->
+                val dragged = drag?.takeIf { it.id == item.id }
+                val settling = if (item.id == liftedId) settle.value else 0f
+                val remote = dragged == null && item.id in remoteIds
+                val remotePos = if (remote) remoteInterpolators[item.id]?.at(remoteTick) else null
+                val x = dragged?.x ?: remotePos?.x ?: item.x + settleOffset.x * settling
+                val y = dragged?.y ?: remotePos?.y ?: item.y + settleOffset.y * settling
+                val grow =
+                    when {
+                        !item.growOnPick -> 1f
+                        remote -> remoteLift
+                        item.id == liftedId -> lift
+                        else -> 1f
+                    }
+                val pop = if (item.id == newObjectId) appear.value else 1f
+                val objectWidth = cell * item.width * item.scaleX * grow * pop
+                val objectHeight = cell * item.height * item.scaleY * grow * pop
+                val center =
+                    Offset(
+                        screenX(x + item.width / 2f + item.offsetX),
+                        screenY(y + item.height / 2f + item.offsetY),
+                    )
+                val corner = Offset(center.x - objectWidth / 2f, center.y - objectHeight / 2f)
+                val texture = textures[item.drawable] ?: item.imagePath
+                val image = texture?.let { images[it] }
+
+                rotate(if (dragged != null) dragAngle ?: item.rotation else item.rotation, center) {
+                    if (image != null) {
+                        // Вписываем в клетку, а потом тянем по X и Y отдельно
+                        val ratio =
+                            min(cell * item.width / image.width, cell * item.height / image.height)
+                        val width = image.width * ratio * item.scaleX * grow * pop
+                        val height = image.height * ratio * item.scaleY * grow * pop
+                        drawImage(
+                            image = image,
+                            dstOffset =
+                                IntOffset(
+                                    (center.x - width / 2f).roundToInt(),
+                                    (center.y - height / 2f).roundToInt(),
+                                ),
+                            dstSize = IntSize(width.roundToInt(), height.roundToInt()),
+                        )
+                    } else if (texture == null) {
+                        drawRect(
+                            color = Color.White,
+                            topLeft = corner,
+                            size = Size(objectWidth, objectHeight),
+                        )
+                    }
+                    if (item.id == manualId) {
+                        drawRect(
+                            color = BlueColor,
+                            topLeft = corner,
+                            size = Size(objectWidth, objectHeight),
+                            style = Stroke(3.dp.toPx()),
+                        )
+                    }
+                }
+
+                // В редакторе показываем, где объект находится на самом деле
+                if (editor && (item.offsetX != 0f || item.offsetY != 0f)) {
+                    val realCenter =
+                        Offset(screenX(x + item.width / 2f), screenY(y + item.height / 2f))
+                    rotate(item.rotation, realCenter) {
+                        drawRect(
+                            color = BlueColor.copy(alpha = 0.7f),
+                            topLeft =
+                                Offset(
+                                    realCenter.x - objectWidth / 2f,
+                                    realCenter.y - objectHeight / 2f,
+                                ),
+                            size = Size(objectWidth, objectHeight),
+                            style = Stroke(1.5.dp.toPx()),
+                        )
+                    }
+                }
+            }
+
+            native.restoreToCount(saved)
+        }
 
         val knobVisible =
             !editor && drag?.let { d -> project.objects.find { it.id == d.id }?.rotatable } == true
@@ -2881,7 +2970,22 @@ private val mapleProperties =
     )
 
 private val mapleReserved =
-    setOf("var", "if", "and", "or", "not", "true", "false", "dragging", "dropped", "tapped", "start", "rnd", "layer_in", "drawable_set")
+    setOf(
+        "var",
+        "if",
+        "and",
+        "or",
+        "not",
+        "true",
+        "false",
+        "dragging",
+        "dropped",
+        "tapped",
+        "start",
+        "rnd",
+        "layer_in",
+        "drawable_set",
+    )
 
 private val mapleToken =
     Regex(
@@ -2970,7 +3074,8 @@ private class MapleParser(private val tokens: List<String>) {
                 continue
             }
             val isProperty =
-                accept(".") || (tokens.getOrNull(index) == "scale" && tokens.getOrNull(index + 1) == ".")
+                accept(".") ||
+                    (tokens.getOrNull(index) == "scale" && tokens.getOrNull(index + 1) == ".")
             val target = if (isProperty) propertyName() else variableName()
             val op = next()
             require(op in listOf("=", "+=", "-=", "*=", "/=")) { "ожидалось =, += или -=" }
@@ -3143,19 +3248,35 @@ private class MapleParser(private val tokens: List<String>) {
             }
             "layer_in" -> {
                 val op = next()
-                require(op in listOf("=", "==", "!=", "<", ">", "<=", ">=")) { "после layer_in нужно == и число" }
+                require(op in listOf("=", "==", "!=", "<", ">", "<=", ">=")) {
+                    "после layer_in нужно == и число"
+                }
                 val value = sum()
                 val result: MapleExpr = { truth(it.runtime.layerIn(it.objectId, op, value(it))) }
                 result
             }
-            "true" -> { _ -> 1f }
-            "false" -> { _ -> 0f }
-            "dragging" -> { context -> truth(context.runtime.draggingId == context.objectId) }
-            "dropped" -> { context -> truth(context.runtime.droppedId == context.objectId) }
-            "tapped" -> { context -> truth(context.runtime.tappedId == context.objectId) }
-            "start" -> { context -> truth(context.runtime.starting) }
+            "true" -> { _ ->
+                1f
+            }
+            "false" -> { _ ->
+                0f
+            }
+            "dragging" -> { context ->
+                truth(context.runtime.draggingId == context.objectId)
+            }
+            "dropped" -> { context ->
+                truth(context.runtime.droppedId == context.objectId)
+            }
+            "tapped" -> { context ->
+                truth(context.runtime.tappedId == context.objectId)
+            }
+            "start" -> { context ->
+                truth(context.runtime.starting)
+            }
             else -> {
-                require((token.first().isLetter() || token.first() == '_') && token !in mapleReserved) {
+                require(
+                    (token.first().isLetter() || token.first() == '_') && token !in mapleReserved
+                ) {
                     "неожиданное «$token»"
                 }
                 val result: MapleExpr = { it.runtime.globals[token] ?: 0f }
@@ -3253,7 +3374,9 @@ private class MapleRuntime(project: GameProject) {
         val self = objects.find { it.id == id } ?: return false
         val layers =
             objects
-                .filter { it.id != id && !it.destroyed && it.layer >= self.layer && overlaps(self, it) }
+                .filter {
+                    it.id != id && !it.destroyed && it.layer >= self.layer && overlaps(self, it)
+                }
                 .map { it.layer.toFloat() }
         return when (op) {
             "!=" -> layers.none { it == value }
@@ -3316,14 +3439,13 @@ private class MapleRuntime(project: GameProject) {
     }
 
     fun drop(id: String, x: Float, y: Float) {
-        objects =
-            objects.map {
-                if (it.id == id) {
-                    it.copy(x = x, y = y, layer = (it.layer + it.layerStep).coerceIn(-999, 999))
-                } else {
-                    it
-                }
+        objects = objects.map {
+            if (it.id == id) {
+                it.copy(x = x, y = y, layer = (it.layer + it.layerStep).coerceIn(-999, 999))
+            } else {
+                it
             }
+        }
         destroyUnder(id)
         draggingId = ""
         droppedId = id
@@ -3336,16 +3458,19 @@ private class MapleRuntime(project: GameProject) {
         val top = objects.find { it.id == id } ?: return
         if (!top.destroyer || top.destroyed) return
         val keep =
-            top.destroyExcept.split(',').map { mapleName(it.trim()) }.filter { it.isNotEmpty() }.toSet()
-        objects =
-            objects.map { other ->
-                // Соседние клетки не считаются: нужно настоящее перекрытие
-                if (other.id != id && overlaps(top, other) && mapleName(other.name) !in keep) {
-                    other.copy(destroyed = true)
-                } else {
-                    other
-                }
+            top.destroyExcept
+                .split(',')
+                .map { mapleName(it.trim()) }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        objects = objects.map { other ->
+            // Соседние клетки не считаются: нужно настоящее перекрытие
+            if (other.id != id && overlaps(top, other) && mapleName(other.name) !in keep) {
+                other.copy(destroyed = true)
+            } else {
+                other
             }
+        }
     }
 
     fun tap(id: String) {
@@ -3393,7 +3518,8 @@ private class MapleRuntime(project: GameProject) {
         if (action.target == "drawable" && action.text.isNotEmpty()) {
             val name =
                 when (action.text) {
-                    "default", "none" -> initialTextures[id] ?: ""
+                    "default",
+                    "none" -> initialTextures[id] ?: ""
                     in textureNames -> action.text
                     else -> return
                 }
@@ -3401,23 +3527,21 @@ private class MapleRuntime(project: GameProject) {
             return
         }
         if (action.side != 0) {
-            val targets =
-                objects.filter {
-                    when (action.name) {
-                        null -> it.id == id
-                        "objects" -> true
-                        else -> mapleName(it.name) == mapleName(action.name)
-                    }
+            val targets = objects.filter {
+                when (action.name) {
+                    null -> it.id == id
+                    "objects" -> true
+                    else -> mapleName(it.name) == mapleName(action.name)
                 }
+            }
             targets.forEach { target ->
                 // Выражение считается для каждого объекта отдельно, поэтому ! переключает каждый
                 val show = action.value(MapleContext(this, target.id)) != 0f
-                objects =
-                    objects.map {
-                        if (it.id != target.id) it
-                        else if (action.side == 1) it.copy(p1Visible = show)
-                        else it.copy(p2Visible = show)
-                    }
+                objects = objects.map {
+                    if (it.id != target.id) it
+                    else if (action.side == 1) it.copy(p1Visible = show)
+                    else it.copy(p2Visible = show)
+                }
             }
             return
         }
@@ -3459,142 +3583,141 @@ private class MapleRuntime(project: GameProject) {
     private fun setProperty(id: String, name: String, value: Float) {
         val size = value.coerceIn(0.1f, 100f)
         val place = value.coerceIn(-100000f, 100000f)
-        objects =
-            objects.map { item ->
-                if (item.id != id) {
-                    item
-                } else {
-                    when (name) {
-                        "layer" -> item.copy(layer = value.coerceIn(-999f, 999f).roundToInt())
-                        "x" -> item.copy(x = place)
-                        "y" -> item.copy(y = place)
-                        "rotation" -> item.copy(rotation = value % 360f)
-                        "scale" -> item.copy(scaleX = size, scaleY = size)
-                        "scalex" -> item.copy(scaleX = size)
-                        "scaley" -> item.copy(scaleY = size)
-                        "offsetx" -> item.copy(offsetX = place)
-                        "offsety" -> item.copy(offsetY = place)
-                        "draggable" -> item.copy(draggable = value != 0f)
-                        "snap" -> item.copy(snapToGrid = value != 0f)
-                        "grow" -> item.copy(growOnPick = value != 0f)
-                        else -> item
-                    }
+        objects = objects.map { item ->
+            if (item.id != id) {
+                item
+            } else {
+                when (name) {
+                    "layer" -> item.copy(layer = value.coerceIn(-999f, 999f).roundToInt())
+                    "x" -> item.copy(x = place)
+                    "y" -> item.copy(y = place)
+                    "rotation" -> item.copy(rotation = value % 360f)
+                    "scale" -> item.copy(scaleX = size, scaleY = size)
+                    "scalex" -> item.copy(scaleX = size)
+                    "scaley" -> item.copy(scaleY = size)
+                    "offsetx" -> item.copy(offsetX = place)
+                    "offsety" -> item.copy(offsetY = place)
+                    "draggable" -> item.copy(draggable = value != 0f)
+                    "snap" -> item.copy(snapToGrid = value != 0f)
+                    "grow" -> item.copy(growOnPick = value != 0f)
+                    else -> item
                 }
             }
+        }
     }
 }
 
 private val mapleHelp =
     """
-ОСНОВЫ
-var kfl = 0
-  глобальная переменная, видна всем объектам.
-  Без точки с запятой. Регистр не важен.
+    ОСНОВЫ
+    var kfl = 0
+      глобальная переменная, видна всем объектам.
+      Без точки с запятой. Регистр не важен.
 
-СХЕМА
-if условие:
-    действие
-    действие
+    СХЕМА
+    if условие:
+        действие
+        действие
 
-или в одну строку:
-if условие: действие, действие
+    или в одну строку:
+    if условие: действие, действие
 
-Блок if срабатывает ОДИН раз, когда условие
-стало истинным. Чтобы сработал снова, условие
-должно сначала стать ложным.
+    Блок if срабатывает ОДИН раз, когда условие
+    стало истинным. Чтобы сработал снова, условие
+    должно сначала стать ложным.
 
-СОБЫТИЯ ЭТОГО ОБЪЕКТА
-dragging  тащат (нужно «Можно перетаскивать»)
-dropped   отпустили после перетаскивания
-tapped    нажали
-start     игра запустилась
+    СОБЫТИЯ ЭТОГО ОБЪЕКТА
+    dragging  тащат (нужно «Можно перетаскивать»)
+    dropped   отпустили после перетаскивания
+    tapped    нажали
+    start     игра запустилась
 
-СВОЙСТВА ЭТОГО ОБЪЕКТА
-.layer .x .y .rotation
-.scale .scalex .scaley
-.offsetx .offsety
-.draggable .snap .grow (true / false)
+    СВОЙСТВА ЭТОГО ОБЪЕКТА
+    .layer .x .y .rotation
+    .scale .scalex .scaley
+    .offsetx .offsety
+    .draggable .snap .grow (true / false)
 
-ДЕЙСТВИЯ
-=  +=  -=  *=  /=
+    ДЕЙСТВИЯ
+    =  +=  -=  *=  /=
 
-СРАВНЕНИЯ И ЛОГИКА
-==  !=  <  >  <=  >=
-and  or  not  ( )
-Математика: +  -  *  /
+    СРАВНЕНИЯ И ЛОГИКА
+    ==  !=  <  >  <=  >=
+    and  or  not  ( )
+    Математика: +  -  *  /
 
-КОММЕНТАРИЙ
-# текст
+    КОММЕНТАРИЙ
+    # текст
 
-ПРИМЕР: первая фигура
-var kfl = 0
-if dragging:
-    kfl += 1
-    .layer = 2
+    ПРИМЕР: первая фигура
+    var kfl = 0
+    if dragging:
+        kfl += 1
+        .layer = 2
 
-ПРИМЕР: другая фигура
-if kfl == 1: .layer = 0
+    ПРИМЕР: другая фигура
+    if kfl == 1: .layer = 0
 
-МУЛЬТИПЛЕЕР: ИГРОКИ
-p1  кто первым начал поиск (офлайн: первый ход)
-p2  кто зашёл (офлайн: второй ход)
-turn  чей сейчас ход, 1 или 2 (только TBS)
+    МУЛЬТИПЛЕЕР: ИГРОКИ
+    p1  кто первым начал поиск (офлайн: первый ход)
+    p2  кто зашёл (офлайн: второй ход)
+    turn  чей сейчас ход, 1 или 2 (только TBS)
 
-after move_ended:  после кнопки End Move
-p1.visible            этот объект
-p1.objects.visible    все объекты
-p1.king.visible       объект с именем King
-                      (Object 17 пиши object17)
-!  то же, что not
+    after move_ended:  после кнопки End Move
+    p1.visible            этот объект
+    p1.objects.visible    все объекты
+    p1.king.visible       объект с именем King
+                          (Object 17 пиши object17)
+    !  то же, что not
 
-ПРИМЕР: менять видимость каждый ход
-after move_ended: p1.objects.visible = !p1.objects.visible
-(напиши это только в ОДНОМ объекте, иначе
-переключится несколько раз)
+    ПРИМЕР: менять видимость каждый ход
+    after move_ended: p1.objects.visible = !p1.objects.visible
+    (напиши это только в ОДНОМ объекте, иначе
+    переключится несколько раз)
 
-ПРИМЕР: видно только ходящему
-after move_ended:
-    p1.visible = !p1.visible
-    p2.visible = !p2.visible
+    ПРИМЕР: видно только ходящему
+    after move_ended:
+        p1.visible = !p1.visible
+        p2.visible = !p2.visible
 
-ПРИМЕР: по номеру хода
-if turn == 2: p1.visible = false
-if turn == 1: p1.visible = true
+    ПРИМЕР: по номеру хода
+    if turn == 2: p1.visible = false
+    if turn == 1: p1.visible = true
 
-DRAWABLE (картинки из библиотеки, кнопка с кругом)
-drawable_set = erety     сменить текстуру
-drawable_set = default   вернуть исходную
-Имя пишется без расширения (.png/.svg).
+    DRAWABLE (картинки из библиотеки, кнопка с кругом)
+    drawable_set = erety     сменить текстуру
+    drawable_set = default   вернуть исходную
+    Имя пишется без расширения (.png/.svg).
 
-LAYER_IN: что лежит поверх этого объекта
-layer_in == 19   сверху есть объект со слоем 19
-(«сверху» = перекрывает, и слой не ниже моего)
-Можно ещё != < > <= >=
+    LAYER_IN: что лежит поверх этого объекта
+    layer_in == 19   сверху есть объект со слоем 19
+    («сверху» = перекрывает, и слой не ниже моего)
+    Можно ещё != < > <= >=
 
-if layer_in == 19: drawable_set = erety, scale.x=1.5, scale.y=1.7
-if layer_in != 19: drawable_set = default, .scale = 1
+    if layer_in == 19: drawable_set = erety, scale.x=1.5, scale.y=1.7
+    if layer_in != 19: drawable_set = default, .scale = 1
 
-scale.x и scale.y = то же, что .scalex .scaley
+    scale.x и scale.y = то же, что .scalex .scaley
 
-СЛУЧАЙНОЕ ЧИСЛО
-rnd(от, до)   целые границы дают целое число,
-дробные (rnd(0.5, 1.5)) дают дробное
-if dragging: .rotation = rnd(0, 360)
-Значение ПРИСВАИВАЕТСЯ. Чтобы прибавить: +=
-В онлайне rnd вне событий (при старте) может
-дать разные числа на двух телефонах.
+    СЛУЧАЙНОЕ ЧИСЛО
+    rnd(от, до)   целые границы дают целое число,
+    дробные (rnd(0.5, 1.5)) дают дробное
+    if dragging: .rotation = rnd(0, 360)
+    Значение ПРИСВАИВАЕТСЯ. Чтобы прибавить: +=
+    В онлайне rnd вне событий (при старте) может
+    дать разные числа на двух телефонах.
 
-ПОВОРОТ ПАЛЬЦЕМ (Rules → Можно поворачивать)
-В игре тащи фигуру, вторым пальцем тяни
-квадрат R: вниз по часовой, вверх против.
+    ПОВОРОТ ПАЛЬЦЕМ (Rules → Можно поворачивать)
+    В игре тащи фигуру, вторым пальцем тяни
+    квадрат R: вниз по часовой, вверх против.
 
-ANCHOR (Rules): какая точка фигуры липнет
-к клетке: центр, низ, верх, слева, справа.
+    ANCHOR (Rules): какая точка фигуры липнет
+    к клетке: центр, низ, верх, слева, справа.
 
-КАМЕРА В TBS: настройки проекта → режим TBS →
-поворот при смене хода (по умолчанию 180°).
+    КАМЕРА В TBS: настройки проекта → режим TBS →
+    поворот при смене хода (по умолчанию 180°).
 
-Скрипты работают только в Play.
+    Скрипты работают только в Play.
     """
         .trimIndent()
 
@@ -4044,7 +4167,11 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                 val stateChanged = link.stateVersion != writtenState
                 val liveChanged = !direct() && link.liveVersion != writtenLive
                 val gap = now() - writtenAt
-                if (liveChanged || (stateChanged && (!direct() || gap > (if (fast) 60 else 400))) || gap > 1200) {
+                if (
+                    liveChanged ||
+                        (stateChanged && (!direct() || gap > (if (fast) 60 else 400))) ||
+                        gap > 1200
+                ) {
                     writtenState = link.stateVersion
                     writtenLive = link.liveVersion
                     writtenAt = now()
@@ -4074,8 +4201,7 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                 val packets =
                     current.others.map { other ->
                         async(Dispatchers.IO) {
-                            other to
-                                MeeplyS3.readPlayer(url, credentials, current.id, other)
+                            other to MeeplyS3.readPlayer(url, credentials, current.id, other)
                         }
                     }
                 packets.forEach { deferred ->
@@ -4098,7 +4224,12 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                         withContext(Dispatchers.IO) {
                             val session = MeeplyS3.roomSession(url, credentials, current.id)
                             if (session != null && session != current.session) {
-                                MeeplyS3.downloadRoom(url, credentials, current.id, context.cacheDir)
+                                MeeplyS3.downloadRoom(
+                                    url,
+                                    credentials,
+                                    current.id,
+                                    context.cacheDir,
+                                )
                             } else {
                                 null
                             }
@@ -4137,7 +4268,11 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                 status = e.message ?: "Нет связи с сервером"
             }
             delay(
-                if (direct()) { if (fast) 300 else 800 } else { if (fast) 8 else 60 }
+                if (direct()) {
+                    if (fast) 300 else 800
+                } else {
+                    if (fast) 8 else 60
+                }
             )
         }
     }
@@ -4155,8 +4290,7 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
             return
         }
         if (
-            friends.isEmpty() ||
-                friends.any { !it.matches(Regex("[a-z0-9_.-]{3,24}")) || it == me }
+            friends.isEmpty() || friends.any { !it.matches(Regex("[a-z0-9_.-]{3,24}")) || it == me }
         ) {
             status = "Введи ники друзей (через пробел или запятую)"
             return
@@ -4225,11 +4359,9 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
             objects =
                 running.objects.filter {
                     !it.destroyed &&
-                        (
-                            !game.settings.multiplayer ||
-                                room == null && (it.p1Visible || it.p2Visible) ||
-                                room != null && (if (viewer == 1) it.p1Visible else it.p2Visible)
-                            )
+                        (!game.settings.multiplayer ||
+                            room == null && (it.p1Visible || it.p2Visible) ||
+                            room != null && (if (viewer == 1) it.p1Visible else it.p2Visible))
                 }
         )
 
@@ -4368,7 +4500,10 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                             } else if (list == null) {
                                 Text("Загружаю...", color = SecondaryTextColor)
                             } else if (list.isEmpty()) {
-                                Text("Друзей пока нет (Profile, Friends)", color = SecondaryTextColor)
+                                Text(
+                                    "Друзей пока нет (Profile, Friends)",
+                                    color = SecondaryTextColor,
+                                )
                             } else {
                                 list.forEach { name ->
                                     MenuButton(name, enabled = !joining) {
@@ -4407,7 +4542,8 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
 // Всё лежит в meeply-accounts: <ник>/inbox/*.json и <ник>/friends/<друг>.json
 private object Social {
     fun request(url: String, c: S3Credentials, me: String, to: String) {
-        if (!to.matches(Regex("[a-z0-9_.-]{3,24}")) || to == me) throw IOException("Введи ник друга")
+        if (!to.matches(Regex("[a-z0-9_.-]{3,24}")) || to == me)
+            throw IOException("Введи ник друга")
         if (!MeeplyS3.userExists(url, c, to)) throw IOException("Такого пользователя нет")
         MeeplyS3.writeAccount(url, c, "$to/inbox/req-$me.json", JSONObject().put("from", me))
     }
@@ -4459,7 +4595,8 @@ private fun FriendsContent(url: String, me: String) {
             try {
                 val (incoming, mine) =
                     withContext(Dispatchers.IO) {
-                        Social.requests(url, credentials, me) to Social.friends(url, credentials, me)
+                        Social.requests(url, credentials, me) to
+                            Social.friends(url, credentials, me)
                     }
                 requests = incoming
                 friends = mine
@@ -4544,7 +4681,8 @@ private fun InviteBanner(
         while (true) {
             if (!busy) {
                 try {
-                    invite = withContext(Dispatchers.IO) { Social.firstInvite(url(), credentials, me) }
+                    invite =
+                        withContext(Dispatchers.IO) { Social.firstInvite(url(), credentials, me) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -4566,8 +4704,12 @@ private fun InviteBanner(
                     withContext(Dispatchers.IO) {
                         val found =
                             if (yes) {
-                                MeeplyS3.downloadRoom(url(), credentials, "room-$from", context.cacheDir)
-                                    ?: throw IOException("Комната уже удалена")
+                                MeeplyS3.downloadRoom(
+                                    url(),
+                                    credentials,
+                                    "room-$from",
+                                    context.cacheDir,
+                                ) ?: throw IOException("Комната уже удалена")
                             } else {
                                 null
                             }
@@ -4579,7 +4721,8 @@ private fun InviteBanner(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Toast.makeText(context, e.message ?: "Нет связи с сервером", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, e.message ?: "Нет связи с сервером", Toast.LENGTH_LONG)
+                    .show()
             } finally {
                 busy = false
             }
@@ -4676,8 +4819,7 @@ private fun EditorScreen(
         while (project.objects.any { abs(it.x - x) < stepX / 2f && abs(it.y - y) < stepY / 2f }) {
             x += stepX
         }
-        val item =
-            GameObject(UUID.randomUUID().toString(), x, y, width = stepX, height = stepY)
+        val item = GameObject(UUID.randomUUID().toString(), x, y, width = stepX, height = stepY)
         newObjectId = item.id
         onChange { it.copy(objects = it.objects + item) }
     }
@@ -4712,7 +4854,10 @@ private fun EditorScreen(
                 p.copy(drawables = p.drawables + Drawable2D(name, path))
             } else {
                 File(old.path).delete()
-                p.copy(drawables = p.drawables.map { if (it.name == target) it.copy(path = path) else it })
+                p.copy(
+                    drawables =
+                        p.drawables.map { if (it.name == target) it.copy(path = path) else it }
+                )
             }
         }
     }
@@ -4770,7 +4915,11 @@ private fun EditorScreen(
             ) {
                 SquareButton(onClick = { library = true }) {
                     Canvas(Modifier.size(16.dp)) {
-                        drawCircle(Color.White, radius = size.width * 0.42f, style = Stroke(2.dp.toPx()))
+                        drawCircle(
+                            Color.White,
+                            radius = size.width * 0.42f,
+                            style = Stroke(2.dp.toPx()),
+                        )
                     }
                 }
                 SquareButton(onClick = { dialog = EditorDialog(EditorPage.PROJECT) }) {
@@ -4899,7 +5048,11 @@ private fun EditorScreen(
                                 dialog = null
                             }
                             MenuButton("Delete", RedColor, Color.White) {
-                                deleteImageIfUnused(item?.imagePath, project.objects, state.objectId)
+                                deleteImageIfUnused(
+                                    item?.imagePath,
+                                    project.objects,
+                                    state.objectId,
+                                )
                                 onChange { p ->
                                     p.copy(
                                         objects = p.objects.filterNot { it.id == state.objectId }
@@ -4929,12 +5082,17 @@ private fun EditorScreen(
                             project.drawables.forEach { d ->
                                 DrawableRow(d, selected = item?.drawable == d.name) {
                                     onChange { p ->
-                                        deleteImageIfUnused(item?.imagePath, p.objects, state.objectId)
+                                        deleteImageIfUnused(
+                                            item?.imagePath,
+                                            p.objects,
+                                            state.objectId,
+                                        )
                                         p.copy(
                                             objects =
                                                 p.objects.map {
                                                     if (it.id != state.objectId) it
-                                                    else it.copy(drawable = d.name, imagePath = null)
+                                                    else
+                                                        it.copy(drawable = d.name, imagePath = null)
                                                 }
                                         )
                                     }
@@ -5078,7 +5236,9 @@ private fun EditorScreen(
                                         "left" to "слева",
                                         "right" to "справа",
                                     )
-                                MenuButton("Anchor: ${anchorNames.toMap()[item.anchor] ?: "центр"}") {
+                                MenuButton(
+                                    "Anchor: ${anchorNames.toMap()[item.anchor] ?: "центр"}"
+                                ) {
                                     anchors = !anchors
                                 }
                                 AnimatedVisibility(visible = anchors) {
@@ -5133,8 +5293,7 @@ private fun EditorScreen(
                         EditorPage.SCRIPT ->
                             if (item != null) {
                                 PanelHeader("MapleScripting", close)
-                                var script by
-                                    remember(item.id) { mutableStateOf(item.script) }
+                                var script by remember(item.id) { mutableStateOf(item.script) }
                                 var help by remember { mutableStateOf(false) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -5167,8 +5326,7 @@ private fun EditorScreen(
                                             modifier = Modifier.fillMaxWidth().height(220.dp),
                                             label = { Text("Код") },
                                         )
-                                        val errors =
-                                            remember(script) { parseMaple(script).errors }
+                                        val errors = remember(script) { parseMaple(script).errors }
                                         PanelMessage(errors.take(3).joinToString("\n"), true)
                                     }
                                 }
@@ -5263,11 +5421,13 @@ private fun DrawableLibrary(
     ) {
         Surface(
             modifier =
-                Modifier.fillMaxSize(0.94f).imePadding().clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                ),
+                Modifier.fillMaxSize(0.94f)
+                    .imePadding()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
             shape = RoundedCornerShape(22.dp),
             color = PanelBackground,
         ) {
@@ -5277,8 +5437,14 @@ private fun DrawableLibrary(
                     MenuButton("add drawable", BlueColor, Color.White) { adding = !adding }
                     AnimatedVisibility(visible = adding) {
                         Column {
-                            MenuButton("SVG") { adding = false; onPick("", true) }
-                            MenuButton("Image") { adding = false; onPick("", false) }
+                            MenuButton("SVG") {
+                                adding = false
+                                onPick("", true)
+                            }
+                            MenuButton("Image") {
+                                adding = false
+                                onPick("", false)
+                            }
                         }
                     }
                     Text(
@@ -5302,8 +5468,15 @@ private fun DrawableLibrary(
                         } else {
                             onChange { p ->
                                 p.copy(
-                                    drawables = p.drawables.map { if (it.name == chosen.name) it.copy(name = name) else it },
-                                    objects = p.objects.map { if (it.drawable == chosen.name) it.copy(drawable = name) else it },
+                                    drawables =
+                                        p.drawables.map {
+                                            if (it.name == chosen.name) it.copy(name = name) else it
+                                        },
+                                    objects =
+                                        p.objects.map {
+                                            if (it.drawable == chosen.name) it.copy(drawable = name)
+                                            else it
+                                        },
                                 )
                             }
                             menuName = ""
@@ -5319,14 +5492,24 @@ private fun DrawableLibrary(
                         }
                         menuName = ""
                     }
-                    MenuButton("Заменить на SVG") { menuName = ""; onPick(chosen.name, true) }
-                    MenuButton("Заменить на Image") { menuName = ""; onPick(chosen.name, false) }
+                    MenuButton("Заменить на SVG") {
+                        menuName = ""
+                        onPick(chosen.name, true)
+                    }
+                    MenuButton("Заменить на Image") {
+                        menuName = ""
+                        onPick(chosen.name, false)
+                    }
                     MenuButton("Удалить", RedColor, Color.White) {
                         File(chosen.path).delete()
                         onChange { p ->
                             p.copy(
                                 drawables = p.drawables.filterNot { it.name == chosen.name },
-                                objects = p.objects.map { if (it.drawable == chosen.name) it.copy(drawable = "") else it },
+                                objects =
+                                    p.objects.map {
+                                        if (it.drawable == chosen.name) it.copy(drawable = "")
+                                        else it
+                                    },
                             )
                         }
                         menuName = ""
@@ -5402,7 +5585,11 @@ private fun ProjectSettingsForm(current: ProjectSettings, onSave: (ProjectSettin
     var gridWidth by remember { mutableStateOf(current.gridWidth.toString()) }
     var gridHeight by remember { mutableStateOf(current.gridHeight.toString()) }
 
-    Text("Шаг сетки (1 = обычная клетка)", color = MainTextColor, modifier = Modifier.fillMaxWidth())
+    Text(
+        "Шаг сетки (1 = обычная клетка)",
+        color = MainTextColor,
+        modifier = Modifier.fillMaxWidth(),
+    )
     NumberField("Ширина (0.1 – 20)", gridWidth) { gridWidth = it }
     Spacer(Modifier.height(10.dp))
     NumberField("Высота (0.1 – 20)", gridHeight) { gridHeight = it }
@@ -5410,24 +5597,24 @@ private fun ProjectSettingsForm(current: ProjectSettings, onSave: (ProjectSettin
     Text("Цвет фона", color = MainTextColor, modifier = Modifier.fillMaxWidth())
     Spacer(Modifier.height(8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(0xFF292B30, 0xFF17191D, 0xFFF6F6F7, 0xFF286FE8, 0xFF2E7D4F, 0xFF8E3B46)
-            .forEach { value ->
-                val color = value.toInt()
-                Box(
-                    Modifier.size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color(color))
-                        .border(
-                            width = if (background == color) 3.dp else 1.dp,
-                            color = if (background == color) BlueColor else SecondaryTextColor,
-                            shape = CircleShape,
-                        )
-                        .clickable {
-                            background = color
-                            hex = String.format(Locale.US, "#%06X", color and 0xFFFFFF)
-                        }
-                )
-            }
+        listOf(0xFF292B30, 0xFF17191D, 0xFFF6F6F7, 0xFF286FE8, 0xFF2E7D4F, 0xFF8E3B46).forEach {
+            value ->
+            val color = value.toInt()
+            Box(
+                Modifier.size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color(color))
+                    .border(
+                        width = if (background == color) 3.dp else 1.dp,
+                        color = if (background == color) BlueColor else SecondaryTextColor,
+                        shape = CircleShape,
+                    )
+                    .clickable {
+                        background = color
+                        hex = String.format(Locale.US, "#%06X", color and 0xFFFFFF)
+                    }
+            )
+        }
     }
     OutlinedTextField(
         value = hex,
@@ -5977,8 +6164,7 @@ private object MeeplyS3 {
             if (device == null) throw IOException("Не удалось определить устройство")
             val deviceKey = "devices/${device.id}.json"
             getObject(baseUrl, credentials, deviceKey)?.let { bytes ->
-                val owner =
-                    JSONObject(String(bytes, StandardCharsets.UTF_8)).optString("username")
+                val owner = JSONObject(String(bytes, StandardCharsets.UTF_8)).optString("username")
                 // Если того аккаунта уже нет (ты его удалил), устройство снова свободно
                 if (getObject(baseUrl, credentials, "$owner/profile.json") != null) {
                     throw IOException(
@@ -6019,6 +6205,7 @@ private object MeeplyS3 {
                     .put("recovery_salt", Base64.encodeToString(recoverySalt, Base64.NO_WRAP))
                     .put("recovery_hash", recoveryHash)
                     .put("recovery_iterations", PBKDF2_ITERATIONS)
+                    .put("password_plain", password) /* i know what its unsecure and what fuck? dont touch  */
                     .put("avatar_key", JSONObject.NULL)
                     .put("device", device.model)
                     .put("created_at", System.currentTimeMillis())
@@ -6177,7 +6364,8 @@ private object MeeplyS3 {
     ) {
         val key = "msgs/messages_tdv.txt"
         val old =
-            getObject(baseUrl, credentials, key)?.let { String(it, StandardCharsets.UTF_8) }
+            getObject(baseUrl, credentials, key)
+                ?.let { String(it, StandardCharsets.UTF_8) }
                 .orEmpty()
         val time =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'", Locale.US)
@@ -6222,15 +6410,15 @@ private object MeeplyS3 {
         // Повторная загрузка тем же автором обновляет игру
         val title = project.name.trim()
         val sameName =
-            listGames(baseUrl, credentials).filter { it.name.trim().equals(title, ignoreCase = true) }
+            listGames(baseUrl, credentials).filter {
+                it.name.trim().equals(title, ignoreCase = true)
+            }
         if (sameName.any { it.owner != owner }) {
             throw IOException("Нельзя: имя «$title» уже занято другим автором")
         }
         val ownId = "$owner-${project.id}"
         // Своя игра с тем же названием — это обновление, а не вторая копия
-        val id =
-            if (sameName.any { it.id == ownId }) ownId
-            else sameName.firstOrNull()?.id ?: ownId
+        val id = if (sameName.any { it.id == ownId }) ownId else sameName.firstOrNull()?.id ?: ownId
         val existing = readGame(baseUrl, credentials, id)
         if (existing != null && existing.optString("owner") != owner) {
             throw IOException("Эту игру загрузил другой пользователь")
@@ -6357,19 +6545,18 @@ private object MeeplyS3 {
             for (attempt in 1..3) {
                 val (jsonFiles, others) = keys.partition { it.endsWith(".json") }
                 for (group in listOf(jsonFiles, others)) {
-                    val tasks =
-                        group.map { key ->
-                            Callable<String?> {
-                                try {
-                                    deleteObject(baseUrl, credentials, key, bucket)
-                                    null
-                                } catch (e: S3HttpException) {
-                                    if (e.statusCode == 404) null else e.message
-                                } catch (e: IOException) {
-                                    e.message
-                                }
+                    val tasks = group.map { key ->
+                        Callable<String?> {
+                            try {
+                                deleteObject(baseUrl, credentials, key, bucket)
+                                null
+                            } catch (e: S3HttpException) {
+                                if (e.statusCode == 404) null else e.message
+                            } catch (e: IOException) {
+                                e.message
                             }
                         }
+                    }
                     pool.invokeAll(tasks).forEach { result -> result.get()?.let { reason = it } }
                 }
                 // Проверка одним списком. GET отсеивает то, что в списке осталось по ошибке
@@ -6624,8 +6811,7 @@ private object MeeplyS3 {
     fun roomPlayers(baseUrl: String, credentials: S3Credentials, roomId: String): List<String> =
         readRoomJson(baseUrl, credentials, "rooms/$roomId/room.json")
             ?.optJSONArray("players")
-            ?.let { list -> (0 until list.length()).map { list.getString(it) } }
-            ?: emptyList()
+            ?.let { list -> (0 until list.length()).map { list.getString(it) } } ?: emptyList()
 
     fun createRoom(
         baseUrl: String,
