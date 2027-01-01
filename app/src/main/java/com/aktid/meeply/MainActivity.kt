@@ -5,11 +5,23 @@
 
 package com.aktid.meeply
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Base64
 import android.view.WindowManager
@@ -22,6 +34,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -90,6 +106,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -114,7 +131,12 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import com.aktid.meeply.ui.theme.MyComposeApplicationTheme
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.DatagramPacket
@@ -134,11 +156,17 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.resume
 import kotlin.math.abs
@@ -154,6 +182,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -217,7 +246,7 @@ private data class AuthResult(
     val recoveryCode: String? = null,
 )
 
-// ---------- Sandbox: модели ----------
+// ---------- Sandbox: models ----------
 
 private enum class AppScreen {
     HOME,
@@ -244,11 +273,11 @@ private data class GameObject(
     val height: Float = 1f,
     val layer: Int = 1,
     val rotation: Float = 0f,
-    // Только внешний вид: касания, привязка и позиция берутся из x и y
+    // Visual only: touches, snapping and position are taken from x and y
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
     val layerStep: Int = 0,
-    // Уничтожать всё, на что встал этот объект, кроме имён из destroyExcept
+    // Destroy everything this object lands on, except the names in destroyExcept
     val destroyer: Boolean = false,
     val destroyExcept: String = "",
     val destroyed: Boolean = false,
@@ -257,7 +286,7 @@ private data class GameObject(
     val rotatable: Boolean = true,
     // center, bottom, top, left, right
     val anchor: String = "center",
-    // Имя drawable из библиотеки проекта; пусто = imagePath
+    // Drawable name from the project library; empty = imagePath
     val drawable: String = "",
 )
 
@@ -472,14 +501,14 @@ private object ProjectStore {
     }
 }
 
-// Все записи с картинками: объекты и drawable (для облака и комнат)
+// All entries that have images: objects and drawables (for cloud and rooms)
 private fun JSONObject.imageItems(): List<JSONObject> =
     listOf("objects", "drawables").flatMap { key ->
         val list = optJSONArray(key)
         if (list == null) emptyList() else List(list.length()) { list.getJSONObject(it) }
     }
 
-// Имя drawable: нижний регистр, без пробелов, не начинается с цифры
+// Drawable name: lowercase, no spaces, does not start with a digit
 private fun drawableName(raw: String): String {
     val clean = raw.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{Nd}_]+"), "_").trim('_')
     return when {
@@ -526,8 +555,8 @@ private fun importImage(context: Context, uri: Uri): String? {
     }
 }
 
-// SVG рисуем встроенным в Android WebView и сохраняем в PNG с прозрачностью.
-// Вызывать из главного потока. Возвращает путь к PNG или null.
+// SVG is rendered by the built-in Android WebView and saved as a PNG with transparency.
+// Call from the main thread. Returns the PNG path or null.
 private suspend fun importSvg(context: Context, uri: Uri): String? {
     val bytes =
         withContext(Dispatchers.IO) {
@@ -539,7 +568,7 @@ private suspend fun importSvg(context: Context, uri: Uri): String? {
         } ?: return null
     if (bytes.isEmpty() || bytes.size > 2 * 1024 * 1024) return null
 
-    // Файл передаётся только как base64, поэтому подставить свой код в страницу он не может
+    // The file is passed only as base64, so it cannot inject its own code into the page
     val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
     val html =
         """
@@ -621,7 +650,7 @@ private suspend fun importSvg(context: Context, uri: Uri): String? {
     }
 }
 
-// Что уже сохранено в облако и что ещё надо там удалить
+// What is already saved to the cloud and what still has to be deleted there
 private object CloudState {
     private const val SYNCED = "cloud_synced"
     private const val DELETED = "cloud_deleted"
@@ -635,7 +664,7 @@ private object CloudState {
         prefs(context).edit().putLong("$SYNCED|$key", time).apply()
     }
 
-    // Убираем отметки о синхронизации удалённого проекта
+    // Remove the sync marks of a deleted project
     fun forget(context: Context, id: String) {
         val editor = prefs(context).edit()
         prefs(context)
@@ -660,7 +689,7 @@ private object CloudState {
     }
 }
 
-// Копия серверной игры в песочницу: картинки переносим из кэша в постоянную память
+// Copy of a server game into the sandbox: images move from cache to permanent storage
 private fun copyToSandbox(
     context: Context,
     source: GameProject,
@@ -687,21 +716,21 @@ private fun copyToSandbox(
     )
 }
 
-// Картинка может быть общей у дубликатов: удаляем файл, только если он больше никому не нужен
+// Duplicates may share an image: delete the file only if nobody else needs it
 private fun deleteImageIfUnused(path: String?, objects: List<GameObject>, exceptId: String) {
     if (path != null && objects.none { it.id != exceptId && it.imagePath == path }) {
         File(path).delete()
     }
 }
 
-// Удаляет картинки проекта, которые не нужны остальным проектам
+// Deletes project images that other projects do not need
 private fun deleteProjectFiles(doomed: GameProject, rest: List<GameProject>) {
     fun paths(p: GameProject) = p.objects.mapNotNull { it.imagePath } + p.drawables.map { it.path }
     val used = rest.flatMap { paths(it) }.toSet()
     paths(doomed).distinct().filterNot { it in used }.forEach { File(it).delete() }
 }
 
-// Удаление с сервера идёт в фоне и не прерывается при выходе с экрана
+// Deletion from the server runs in background and survives leaving the screen
 private val deleteScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 private var deletingGames by mutableStateOf(emptySet<String>())
 
@@ -728,7 +757,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// ---------- Навигация ----------
+// ---------- Navigation ----------
 
 @Composable
 fun MeeplyApp() {
@@ -738,8 +767,10 @@ fun MeeplyApp() {
     var playerFrom by rememberSaveable { mutableStateOf(AppScreen.GAMES) }
     var projects by remember { mutableStateOf(ProjectStore.load(context)) }
     var serverGame by remember { mutableStateOf<GameProject?>(null) }
-    // Ник того, чьё приглашение принято: плеер сразу подключается к нему
+    // Nick of the player whose invite was accepted: the player screen connects to them right away
     var inviteFrom by remember { mutableStateOf<String?>(null) }
+    // Accepted Bluetooth invite
+    var bleJoin by remember { mutableStateOf<BluetoothOffer?>(null) }
 
     fun commit(list: List<GameProject>) {
         val old = projects.associateBy { it.id }
@@ -754,10 +785,61 @@ fun MeeplyApp() {
     var cloudStatus by remember { mutableStateOf("") }
     val visibleProjects = projects.filter { it.owner == null || it.owner == user }
 
-    // Будит синхронизацию сразу после удаления
+    val bluetoothPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            BluetoothLink.allowed = it
+        }
+    LaunchedEffect(user) {
+        BluetoothLink.allowed = hasBluetoothPermission(context)
+        if (user != null && !BluetoothLink.allowed && Build.VERSION.SDK_INT >= 31) {
+            bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+    }
+    // Bluetooth works without internet: we only need the cached nick
+    DisposableEffect(user, BluetoothLink.allowed) {
+        val name = user
+        if (name != null && BluetoothLink.allowed) {
+            BluetoothLink.start(context.applicationContext, name)
+        }
+        onDispose { BluetoothLink.stop() }
+    }
+
+    // Presence heartbeat, so friends can see "(online)"
+    LaunchedEffect(user) {
+        val name = user ?: return@LaunchedEffect
+        val credentials = S3Credentials(S3_ACCESS_KEY, S3_SECRET_KEY)
+        while (true) {
+            val visible =
+                (context as? ComponentActivity)
+                    ?.lifecycle
+                    ?.currentState
+                    ?.isAtLeast(Lifecycle.State.STARTED) != false
+            if (visible && isOnline(context)) {
+                val url =
+                    preferences.getString(PREF_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
+                try {
+                    withContext(Dispatchers.IO) {
+                        MeeplyS3.writeAccount(
+                            url,
+                            credentials,
+                            "$name/presence.json",
+                            JSONObject().put("on", true),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // No connection: try again later
+                }
+            }
+            delay(20000)
+        }
+    }
+
+    // Wakes up the sync right after a deletion
     val syncWake = remember { Channel<Unit>(Channel.CONFLATED) }
 
-    // Автосохранение песочницы в аккаунт
+    // Sandbox autosave to the account
     LaunchedEffect(user) {
         val name = user
         if (name == null) {
@@ -768,11 +850,16 @@ fun MeeplyApp() {
         val credentials = S3Credentials(S3_ACCESS_KEY, S3_SECRET_KEY)
         var pulled = false
         while (true) {
+            if (!isOnline(context)) {
+                cloudStatus = "Нет интернета — игры сохранены на телефоне"
+                withTimeoutOrNull(4000) { syncWake.receive() }
+                continue
+            }
             try {
                 val url =
                     preferences.getString(PREF_SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
 
-                // Сначала удаления: ошибка загрузки не должна их блокировать
+                // Deletions go first: a download error must not block them
                 var problem: String? = null
                 CloudState.deleted(context, name).forEach { id ->
                     try {
@@ -812,7 +899,7 @@ fun MeeplyApp() {
                     pulled = true
                 }
 
-                // Игры, созданные без входа, привязываются к аккаунту
+                // Games created without login get attached to the account
                 if (projects.any { it.owner == null }) {
                     commit(projects.map { if (it.owner == null) it.copy(owner = name) else it })
                 }
@@ -823,7 +910,7 @@ fun MeeplyApp() {
                             CloudState.synced(context, "$url|$name|${it.id}") != it.updatedAt
                     }
                     .forEach { project ->
-                        // Пока грузились другие, этот проект могли удалить
+                        // This project could have been deleted while others were uploading
                         if (projects.none { it.id == project.id }) return@forEach
                         withContext(Dispatchers.IO) {
                             MeeplyS3.uploadSandbox(url, credentials, name, project)
@@ -846,6 +933,7 @@ fun MeeplyApp() {
 
     fun play(id: String, from: AppScreen) {
         inviteFrom = null
+        bleJoin = null
         openId = id
         playerFrom = from
         screen = AppScreen.PLAYER
@@ -865,8 +953,8 @@ fun MeeplyApp() {
                     GamesScreen(
                         projects = visibleProjects,
                         onImport = { game, owner ->
-                            // Свою игру возвращаем под старым id, чтобы повторная загрузка её
-                            // обновила
+                            // Return your own game under the old id, so that uploading it again
+                            // updates it
                             val original = game.id.removePrefix("server:").removePrefix("$owner-")
                             val id =
                                 if (owner == user && projects.none { it.id == original }) original
@@ -963,6 +1051,7 @@ fun MeeplyApp() {
                             PlayerScreen(
                                 project = project,
                                 autoJoin = inviteFrom,
+                                bleJoin = bleJoin?.takeIf { it.project.id == project.id },
                                 onExit = { screen = playerFrom },
                             )
                         }
@@ -970,12 +1059,26 @@ fun MeeplyApp() {
                 }
             }
         }
-        InviteBanner(user, Modifier.align(Alignment.TopCenter)) { from, game ->
-            serverGame = game
-            inviteFrom = from
-            openId = game.id
-            if (screen != AppScreen.PLAYER) playerFrom = screen
-            screen = AppScreen.PLAYER
+        Column(
+            modifier = Modifier.align(Alignment.TopCenter),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            InviteBanner(user, Modifier) { from, game ->
+                serverGame = game
+                inviteFrom = from
+                bleJoin = null
+                openId = game.id
+                if (screen != AppScreen.PLAYER) playerFrom = screen
+                screen = AppScreen.PLAYER
+            }
+            BluetoothBanner { offer ->
+                serverGame = offer.project
+                inviteFrom = null
+                bleJoin = offer
+                openId = offer.project.id
+                if (screen != AppScreen.PLAYER) playerFrom = screen
+                screen = AppScreen.PLAYER
+            }
         }
     }
 }
@@ -998,7 +1101,7 @@ private fun SlidingPages(target: AppScreen, content: @Composable (AppScreen) -> 
         previous = null
     }
 
-    // Ширину меряем сами: в graphicsLayer этой версии Compose нет size
+    // Width is measured manually: graphicsLayer in this Compose version has no size
     var pageWidth by remember { mutableStateOf(0) }
 
     Box(Modifier.fillMaxSize().onSizeChanged { pageWidth = it.width }) {
@@ -1074,6 +1177,11 @@ private fun MeeplyHomeScreen(
             key1 = serverUrl,
         ) {
             while (true) {
+                if (!isOnline(context)) {
+                    value = "Offline — доступна игра по Bluetooth"
+                    delay(3000)
+                    continue
+                }
                 value =
                     withContext(Dispatchers.IO) {
                         try {
@@ -1169,6 +1277,11 @@ private fun MeeplyHomeScreen(
 
     fun submitRecovery() {
         if (loading) return
+        if (!isOnline(context)) {
+            panelMessage = "Нет интернета — авторизация недоступна"
+            isErrorMessage = true
+            return
+        }
         val username = recoveryUsername.trim().lowercase(Locale.ROOT)
         val code = recoveryCodeInput.trim()
         val newPassword = recoveryNewPassword
@@ -1222,6 +1335,11 @@ private fun MeeplyHomeScreen(
 
     fun submitAuth(isRegistration: Boolean) {
         if (loading) return
+        if (!isOnline(context)) {
+            panelMessage = "Нет интернета — авторизация недоступна"
+            isErrorMessage = true
+            return
+        }
 
         val username = authUsername.trim().lowercase(Locale.ROOT)
         val password = authPassword
@@ -1747,7 +1865,10 @@ private fun GamesScreen(
     val credentials = remember { S3Credentials(S3_ACCESS_KEY, S3_SECRET_KEY) }
 
     var serverTab by rememberSaveable { mutableStateOf(true) }
-    var games by remember { mutableStateOf<List<ServerGame>>(emptyList()) }
+    var games by remember { mutableStateOf(StoreCache.load(context, serverUrl)) }
+    var listProgress by remember { mutableStateOf<Float?>(null) }
+    var taskProgress by remember { mutableStateOf<Float?>(null) }
+    var online by remember { mutableStateOf(isOnline(context)) }
     var loading by remember { mutableStateOf(false) }
     var listError by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
@@ -1758,11 +1879,31 @@ private fun GamesScreen(
 
     BackHandler(onBack = onExit)
 
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = isOnline(context)
+            if (now && !online) reload++
+            online = now
+            delay(2000)
+        }
+    }
+
+    // The cached list is shown at once and refreshed in background
     LaunchedEffect(reload) {
-        loading = true
         listError = ""
+        if (!isOnline(context)) {
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        listProgress = null
         try {
-            games = withContext(Dispatchers.IO) { MeeplyS3.listGames(serverUrl, credentials) }
+            val fresh =
+                withContext(Dispatchers.IO) {
+                    MeeplyS3.listGames(serverUrl, credentials) { listProgress = it }
+                }
+            games = fresh
+            StoreCache.save(context, serverUrl, fresh)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1776,11 +1917,12 @@ private fun GamesScreen(
         dialog = next
     }
 
-    // Общий запуск серверной операции: индикатор, ошибка, итог
+    // Common runner for server operations: indicator, error, result
     fun runTask(task: suspend () -> Unit) {
         if (busy) return
         busy = true
         message = ""
+        taskProgress = null
         scope.launch {
             try {
                 task()
@@ -1791,6 +1933,7 @@ private fun GamesScreen(
                 isError = true
             } finally {
                 busy = false
+                taskProgress = null
             }
         }
     }
@@ -1806,7 +1949,7 @@ private fun GamesScreen(
                     SquareButton(
                         onClick = {
                             reload++
-                            // Заодно подчищаем остатки своих ранее удалённых игр
+                            // Also clean up leftovers of your previously deleted games
                             if (username != null) {
                                 runTask {
                                     val (removed, left) =
@@ -1890,9 +2033,15 @@ private fun GamesScreen(
                         if (projects.isEmpty()) {
                             EmptyHint("Пока пусто. Создай игру в Sandbox.", Modifier)
                         }
-                    } else if (loading) {
-                        CircularProgressIndicator(color = BlueColor)
-                    } else if (listError.isNotEmpty()) {
+                    } else if (!online) {
+                        EmptyHint("Нет интернета. Магазин недоступен.", Modifier)
+                    } else if (loading && games.isEmpty()) {
+                        LoadProgressBar(
+                            listProgress,
+                            "Загружаю игры...",
+                            Modifier.padding(horizontal = 40.dp),
+                        )
+                    } else if (listError.isNotEmpty() && games.isEmpty()) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             EmptyHint(listError, Modifier)
                             ActionButton(
@@ -1905,12 +2054,22 @@ private fun GamesScreen(
                             }
                         }
                     } else {
+                        Column(Modifier.fillMaxSize()) {
+                        if (loading) {
+                            LoadProgressBar(
+                                listProgress,
+                                "Обновляю список...",
+                                Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        } else if (listError.isNotEmpty()) {
+                            EmptyHint(listError, Modifier.padding(horizontal = 16.dp))
+                        }
                         ProjectGrid(
                             projects =
                                 games
                                     .filterNot { it.id in deletingGames }
                                     .map { GameProject(it.id, it.name) },
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.weight(1f),
                             subtitle = { tile ->
                                 games
                                     .find { it.id == tile.id }
@@ -1921,6 +2080,7 @@ private fun GamesScreen(
                             },
                         ) { id ->
                             games.find { it.id == id }?.let { open(GamesDialog.Menu(it)) }
+                        }
                         }
                         if (games.isEmpty()) {
                             EmptyHint("На сервере пока нет игр.", Modifier)
@@ -1936,7 +2096,9 @@ private fun GamesScreen(
                 GamesDialog.Upload -> {
                     PanelHeader("Загрузить игру", close)
                     Spacer(Modifier.height(8.dp))
-                    if (username == null) {
+                    if (!online) {
+                        Text("Нет интернета.", color = MainTextColor)
+                    } else if (username == null) {
                         Text("Сначала войди в аккаунт.", color = MainTextColor)
                     } else if (projects.isEmpty()) {
                         Text("Сначала создай игру в Sandbox.", color = MainTextColor)
@@ -1950,7 +2112,7 @@ private fun GamesScreen(
                                             credentials,
                                             project,
                                             username,
-                                        )
+                                        ) { taskProgress = it }
                                     }
                                     message = "«${project.name}» загружена"
                                     isError = false
@@ -1976,7 +2138,7 @@ private fun GamesScreen(
                                             credentials,
                                             current.game.id,
                                             context.cacheDir,
-                                        )
+                                        ) { taskProgress = it }
                                     }
                                 dialog = null
                                 onPlayServer(project)
@@ -1991,7 +2153,7 @@ private fun GamesScreen(
                                             credentials,
                                             current.game.id,
                                             context.cacheDir,
-                                        )
+                                        ) { taskProgress = it }
                                     }
                                 onImport(project, current.game.owner)
                                 message = "Игра добавлена в Sandbox"
@@ -2013,7 +2175,7 @@ private fun GamesScreen(
                         MenuButton("Удалить", RedColor, Color.White) {
                             val game = current.game
                             val app = context.applicationContext
-                            // Окно закрываем и игру прячем сразу, файлы удаляются в фоне
+                            // Close the dialog and hide the game right away, files are deleted in background
                             dialog = null
                             deletingGames = deletingGames + game.id
                             deleteScope.launch {
@@ -2027,6 +2189,7 @@ private fun GamesScreen(
                                         )
                                     }
                                     games = games.filterNot { it.id == game.id }
+                                    StoreCache.save(app, serverUrl, games)
                                     Toast.makeText(
                                             app,
                                             "«${game.name}» удалена",
@@ -2054,7 +2217,7 @@ private fun GamesScreen(
             }
             if (busy) {
                 Spacer(Modifier.height(14.dp))
-                CircularProgressIndicator(color = BlueColor)
+                LoadProgressBar(taskProgress, "Загрузка...", onLight = true)
             }
             PanelMessage(message, isError)
         }
@@ -2268,7 +2431,7 @@ private fun EmptyHint(text: String, modifier: Modifier) {
     )
 }
 
-// ---------- Камера и сцена ----------
+// ---------- Camera and scene ----------
 
 private class Camera {
     var x by mutableStateOf(0.5f)
@@ -2292,8 +2455,8 @@ private class Camera {
 
 private data class DragState(val id: String, val x: Float, val y: Float)
 
-// Линейная интерполяция между последними пакетами: сервер дёргается, картинка плавная.
-// Рисуем позицию на ~90 мс в прошлом — это гасит джиттер сети без рывков.
+// Linear interpolation between the last packets: the server jitters, the picture stays smooth.
+// The position is drawn ~90 ms in the past, which smooths network jitter without jumps.
 private class LiveInterpolator {
     private var prevX = 0f
     private var prevY = 0f
@@ -2332,7 +2495,7 @@ private class LiveInterpolator {
     }
 }
 
-// Матрица 3D-наклона плоской сцены. В режиме 2D ничего не меняет.
+// 3D tilt matrix of the flat scene. Changes nothing in 2D mode.
 private fun perspectiveMatrix(
     settings: ProjectSettings,
     width: Float,
@@ -2372,7 +2535,7 @@ private fun perspectiveMatrix(
 
 private fun snap(value: Float, step: Float): Float = (value / step).roundToInt() * step
 
-// К сетке приклеивается якорная точка объекта (центр или сторона)
+// The anchor point of the object (center or side) snaps to the grid
 private fun snapByAnchor(
     o: GameObject,
     x: Float,
@@ -2384,7 +2547,7 @@ private fun snapByAnchor(
     val halfH = o.height * o.scaleY / 2f
     var cx = x + o.width / 2f
     var cy = y + o.height / 2f
-    // Точка внутри клетки, по которой выбираем клетку
+    // Point inside the cell that is used to pick the cell
     val px =
         when (o.anchor) {
             "left" -> cx - halfW + stepX / 2f
@@ -2415,7 +2578,7 @@ private fun snapByAnchor(
 }
 
 private fun GameObject.contains(worldX: Float, worldY: Float): Boolean {
-    // Поворачиваем точку касания обратно, чтобы проверять как обычный прямоугольник
+    // Rotate the touch point back to test it against a regular rectangle
     val angle = Math.toRadians(-rotation.toDouble())
     val c = cos(angle).toFloat()
     val sn = sin(angle).toFloat()
@@ -2451,7 +2614,7 @@ private fun GameScene(
     val currentAngle by rememberUpdatedState(cameraAngle)
     val currentOnDragMove by rememberUpdatedState(onDragMove)
 
-    // Фигуры, которые тащат друзья: сервер шлёт дёргано, интерполяция сглаживает
+    // Pieces dragged by friends: the server sends them unevenly, interpolation smooths it
     val remoteInterpolators = remember { mutableMapOf<String, LiveInterpolator>() }
     var remoteTick by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
@@ -2485,7 +2648,7 @@ private fun GameScene(
             label = "Lift",
         )
 
-    // Плавное приклеивание к сетке после отпускания
+    // Smooth snap to the grid after release
     val settle = remember { Animatable(0f) }
     var settleOffset by remember { mutableStateOf(Offset.Zero) }
 
@@ -2524,7 +2687,7 @@ private fun GameScene(
                             fun cell() = baseCell * camera.zoom
                             fun screenCenter() = Offset(size.width / 2f, size.height / 2f)
 
-                            // Касания переводим из экрана в плоскость сцены (важно для 3D)
+                            // Touches are converted from the screen to the scene plane (important for 3D)
                             val inverse = android.graphics.Matrix()
                             perspectiveMatrix(
                                     currentProject.settings,
@@ -2557,7 +2720,7 @@ private fun GameScene(
                                     hit != null &&
                                     (manual.isNotEmpty() || hit.draggable)
 
-                            // Удержание 200 мс открывает меню объекта (только в редакторе)
+                            // Holding for 200 ms opens the object menu (editor only)
                             var longPressed = false
                             var longPressJob =
                                 if (editor && manual.isEmpty() && hit != null) {
@@ -2618,7 +2781,7 @@ private fun GameScene(
 
                             do {
                                 val event = awaitPointerEvent()
-                                // Второй палец на квадрате R крутит перетаскиваемую фигуру
+                                // A second finger on the R square rotates the dragged piece
                                 val turning = drag?.let { d ->
                                     currentProject.objects.find { it.id == d.id }
                                 }
@@ -2644,7 +2807,7 @@ private fun GameScene(
                                     val limit = 150.dp.toPx()
                                     knobShift =
                                         (knob.position.y - knobStartY).coerceIn(-limit, limit)
-                                    // 1.2 градуса на 1dp: вниз по часовой, вверх против
+                                    // 1.2 degrees per 1dp: down is clockwise, up is counterclockwise
                                     dragAngle = (baseAngle + knobShift / 1.dp.toPx() * 1.2f) % 360f
                                 } else if (knob != null && !knob.pressed) {
                                     knobPointer = null
@@ -2678,11 +2841,11 @@ private fun GameScene(
                                     longPressJob?.cancel()
                                     longPressJob = null
                                 }
-                                // Пока ждём удержание или меню уже открыто, поле не двигаем
+                                // While waiting for a long press or while the menu is open, the board does not move
                                 val waiting = longPressed || longPressJob != null
 
-                                // Зум и пан работают только вне перетаскивания:
-                                // второй палец во время drag не отменяет перетаскивание
+                                // Zoom and pan work only outside of dragging:
+                                // a second finger during a drag does not cancel it
                                 if (!waiting && pressed.size >= 2 && drag == null) {
                                     multiTouch = true
                                     val settings = currentProject.settings
@@ -2751,7 +2914,7 @@ private fun GameScene(
 
             val matrix = perspectiveMatrix(settings, size.width, size.height)
             matrix.postRotate(cameraAngle, size.width / 2f, size.height / 2f)
-            // Какая часть плоскости видна на экране (для сетки)
+            // Which part of the plane is visible on screen (for the grid)
             val corners =
                 floatArrayOf(0f, 0f, size.width, 0f, size.width, size.height, 0f, size.height)
             val inverse = android.graphics.Matrix()
@@ -2776,7 +2939,7 @@ private fun GameScene(
                     else Color.White.copy(alpha = 0.14f)
                 val stepX = settings.gridWidth
                 val stepY = settings.gridHeight
-                // Слишком плотную сетку не рисуем, чтобы не тормозило
+                // Do not draw a too dense grid, to avoid lag
                 if (stepX * cell >= 4f) {
                     val from = floor((camera.x + (left - size.width / 2f) / cell) / stepX).toInt()
                     val to = ceil((camera.x + (right - size.width / 2f) / cell) / stepX).toInt()
@@ -2803,7 +2966,7 @@ private fun GameScene(
                 }
             }
 
-            // Чем больше слой, тем выше. Перетаскиваемый поднимается только внутри своего слоя
+            // The bigger the layer, the higher. A dragged object rises only within its own layer
             val ordered =
                 project.objects.sortedWith(
                     compareBy<GameObject> { it.layer }
@@ -2837,7 +3000,7 @@ private fun GameScene(
 
                 rotate(if (dragged != null) dragAngle ?: item.rotation else item.rotation, center) {
                     if (image != null) {
-                        // Вписываем в клетку, а потом тянем по X и Y отдельно
+                        // Fit into the cell, then stretch X and Y separately
                         val ratio =
                             min(cell * item.width / image.width, cell * item.height / image.height)
                         val width = image.width * ratio * item.scaleX * grow * pop
@@ -2868,7 +3031,7 @@ private fun GameScene(
                     }
                 }
 
-                // В редакторе показываем, где объект находится на самом деле
+                // The editor shows where the object really is
                 if (editor && (item.offsetX != 0f || item.offsetY != 0f)) {
                     val realCenter =
                         Offset(screenX(x + item.width / 2f), screenY(y + item.height / 2f))
@@ -2926,10 +3089,10 @@ private class MapleAction(
     val isProperty: Boolean,
     val op: String,
     val value: MapleExpr,
-    // side 1 или 2: действие p1./p2. над видимостью; name: null = этот объект
+    // side 1 or 2: a p1./p2. action on visibility; name: null = this object
     val side: Int = 0,
     val name: String? = null,
-    // имя drawable для drawable_set
+    // drawable name for drawable_set
     val text: String = "",
 )
 
@@ -3047,7 +3210,7 @@ private class MapleParser(private val tokens: List<String>) {
 
     private fun propertyName(): String {
         var name = next()
-        // scale.x и scale.y то же самое, что scalex и scaley
+        // scale.x and scale.y are the same as scalex and scaley
         if (name == "scale" && accept(".")) {
             val axis = next()
             require(axis == "x" || axis == "y") { "после scale. пиши x или y" }
@@ -3057,7 +3220,7 @@ private class MapleParser(private val tokens: List<String>) {
         return name
     }
 
-    // Несколько действий в строке разделяются запятой
+    // Several actions in one line are separated by commas
     fun actions(): List<MapleAction> {
         val result = mutableListOf<MapleAction>()
         do {
@@ -3085,7 +3248,7 @@ private class MapleParser(private val tokens: List<String>) {
         return result
     }
 
-    // «p1.» или «p2.» в начале; 0, если это обычное имя
+    // "p1." or "p2." at the start; 0 if it is a regular name
     private fun playerPrefix(): Int {
         val side =
             when (tokens.getOrNull(index)) {
@@ -3098,7 +3261,7 @@ private class MapleParser(private val tokens: List<String>) {
         return side
     }
 
-    // После p1.: visible, objects.visible или имя.visible
+    // After p1.: visible, objects.visible or name.visible
     private fun visibilityTarget(): String? {
         val first = next()
         if (first == "visible") return null
@@ -3237,7 +3400,7 @@ private class MapleParser(private val tokens: List<String>) {
                     val b = to(context).coerceIn(-1000000f, 1000000f)
                     val low = min(a, b)
                     val high = max(a, b)
-                    // Целые границы дают целое число (включая обе), иначе дробное
+                    // Integer bounds give an integer (both inclusive), otherwise a fraction
                     if (low == floor(low) && high == floor(high)) {
                         kotlin.random.Random.nextInt(low.toInt(), high.toInt() + 1).toFloat()
                     } else {
@@ -3293,7 +3456,7 @@ private fun parseMaple(source: String): MapleProgram {
     var skipping = false
 
     source.lines().forEachIndexed { number, raw ->
-        // Регистр не важен: клавиатура телефона любит писать «If» и «Var»
+        // Case does not matter: phone keyboards like to write "If" and "Var"
         val text = raw.substringBefore('#').substringBefore("//").lowercase(Locale.ROOT)
         if (text.isBlank()) return@forEachIndexed
         val indented = text.first().isWhitespace()
@@ -3369,7 +3532,7 @@ private class MapleRuntime(project: GameProject) {
     val turns: Int
         get() = globals["_turns"]?.toInt() ?: 0
 
-    // Есть ли поверх объекта другой с подходящим слоем
+    // Is there another object on top of this one with a suitable layer
     fun layerIn(id: String, op: String, value: Float): Boolean {
         val self = objects.find { it.id == id } ?: return false
         val layers =
@@ -3395,7 +3558,7 @@ private class MapleRuntime(project: GameProject) {
     val turn: Int
         get() = (globals[TURN] ?: 1f).toInt()
 
-    // Сколько игроков за столом (офлайн-TBS играет вдвоём)
+    // How many players are at the table (offline TBS is played by two)
     var playerCount = 2
         set(value) {
             field = value.coerceAtLeast(2)
@@ -3464,7 +3627,7 @@ private class MapleRuntime(project: GameProject) {
                 .filter { it.isNotEmpty() }
                 .toSet()
         objects = objects.map { other ->
-            // Соседние клетки не считаются: нужно настоящее перекрытие
+            // Neighbour cells do not count: a real overlap is required
             if (other.id != id && overlaps(top, other) && mapleName(other.name) !in keep) {
                 other.copy(destroyed = true)
             } else {
@@ -3480,7 +3643,7 @@ private class MapleRuntime(project: GameProject) {
         evaluate()
     }
 
-    // Изменения друга: применяем без повторного выполнения действий
+    // A friend's changes: applied without running the actions again
     fun applyRemote(changed: Map<String, GameObject>, variables: Map<String, Float>) {
         objects = objects.map { changed[it.id] ?: it }
         globals.putAll(variables)
@@ -3492,7 +3655,7 @@ private class MapleRuntime(project: GameProject) {
         }
     }
 
-    // Блок if срабатывает один раз в момент, когда условие стало истинным
+    // An if block fires once, at the moment its condition becomes true
     private fun evaluate() {
         var passes = 0
         do {
@@ -3535,7 +3698,7 @@ private class MapleRuntime(project: GameProject) {
                 }
             }
             targets.forEach { target ->
-                // Выражение считается для каждого объекта отдельно, поэтому ! переключает каждый
+                // The expression is evaluated per object, so ! toggles each one
                 val show = action.value(MapleContext(this, target.id)) != 0f
                 objects = objects.map {
                     if (it.id != target.id) it
@@ -3730,7 +3893,7 @@ private fun deviceInfo(context: Context): DeviceInfo {
             android.provider.Settings.Secure.ANDROID_ID,
         )
     if (androidId.isNullOrBlank()) throw IOException("Не удалось определить устройство")
-    // Сам идентификатор не отправляем, только его хеш
+    // The identifier itself is not sent, only its hash
     val hash =
         MessageDigest.getInstance("SHA-256")
             .digest(androidId.toByteArray(StandardCharsets.UTF_8))
@@ -3742,7 +3905,7 @@ private fun deviceInfo(context: Context): DeviceInfo {
 
 // ---------- Player ----------
 
-// Комната на любое число игроков. Каждый пишет только свой файл, поэтому никто никого не затирает
+// A room for any number of players. Each one writes only their own file, so nobody overwrites anybody
 private class Room(
     val id: String,
     val me: String,
@@ -3751,13 +3914,15 @@ private class Room(
     val project: GameProject,
     val ownState: JSONObject?,
     val number: Int,
+    // true = two players connected directly over Bluetooth, no server
+    val ble: Boolean = false,
 ) {
-    // Все, кроме меня
+    // Everyone except me
     val others: List<String>
         get() = players.filter { it != me }
 }
 
-// Порядок изменений считаем счётчиком, а не часами: время на телефонах может отличаться
+// Changes are ordered by a counter, not by clocks: phone time may differ
 private class Stamp(val clock: Long, val by: String) {
     fun newerThan(other: Stamp?): Boolean =
         other == null || clock > other.clock || (clock == other.clock && by > other.by)
@@ -3772,7 +3937,7 @@ private class RoomSync(private val room: Room, private val runtime: MapleRuntime
     private var variables = runtime.globals.toMap()
     private val instance = UUID.randomUUID().toString()
 
-    // Растут при изменениях, чтобы знать, пора ли писать на сервер
+    // Grow on changes, to know when it is time to write to the server
     var stateVersion = 0L
         private set
 
@@ -3790,7 +3955,7 @@ private class RoomSync(private val room: Room, private val runtime: MapleRuntime
         variables = runtime.globals.toMap()
     }
 
-    // Запоминаем то, что изменилось после моего действия
+    // Remember what changed after my action
     fun record() {
         runtime.objects.forEach {
             if (objects[it.id] != it) put("o:${it.id}", state(it))
@@ -3832,7 +3997,7 @@ private class RoomSync(private val room: Room, private val runtime: MapleRuntime
         return json
     }
 
-    // own = true, когда восстанавливаем свои ходы после повторного входа
+    // own = true when restoring our own moves after rejoining
     fun merge(json: JSONObject, own: Boolean = false): Boolean {
         if (json.optString("session") != room.session) return false
         val changes = json.optJSONObject("changes") ?: return false
@@ -3896,7 +4061,7 @@ private class RoomSync(private val room: Room, private val runtime: MapleRuntime
         )
 }
 
-// Прямой обмен по Wi-Fi (UDP): телефоны шлют состояние друг другу без сервера
+// Direct exchange over Wi-Fi (UDP): phones send state to each other without a server
 private class LanLink {
     private val socket = DatagramSocket().apply { soTimeout = 120 }
     private val peers = java.util.concurrent.ConcurrentHashMap<InetSocketAddress, Boolean>()
@@ -3917,7 +4082,7 @@ private class LanLink {
             try {
                 socket.send(DatagramPacket(bytes, bytes.size, it))
             } catch (_: Exception) {
-                // Адрес может быть из другой сети, тогда выручит сервер
+                // The address may belong to another network, then the server helps out
             }
         }
     }
@@ -3955,8 +4120,8 @@ private fun localAddresses(): List<String> =
         emptyList()
     }
 
-// Заходим в комнату первого указанного друга, если она живая, иначе создаём свою.
-// Можно указать сразу несколько ников — комната соберёт их всех.
+// Join the room of the first listed friend if it is alive, otherwise create our own.
+// Several nicks can be given at once, the room will gather all of them.
 private suspend fun joinRoom(
     url: String,
     credentials: S3Credentials,
@@ -3974,7 +4139,7 @@ private suspend fun joinRoom(
         val host = friends.firstOrNull() ?: me
         val first = existing?.let { MeeplyS3.readPlayer(url, credentials, id, host) }
         if (existing != null && first != null) {
-            // Файл хоста должен обновляться, иначе это мёртвая комната
+            // The host file must keep updating, otherwise the room is dead
             delay(2500)
             val second = MeeplyS3.readPlayer(url, credentials, id, host)
             hostOnline =
@@ -3998,7 +4163,12 @@ private suspend fun joinRoom(
     }
 
 @Composable
-private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> Unit) {
+private fun PlayerScreen(
+    project: GameProject,
+    autoJoin: String?,
+    bleJoin: BluetoothOffer?,
+    onExit: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val preferences = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
@@ -4023,7 +4193,7 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
     val game = room?.project ?: project
     val gameKey = room?.session ?: project.id
 
-    // Игра идёт на копии: перетаскивание и скрипты не портят проект
+    // The game runs on a copy: dragging and scripts do not damage the project
     val runtime =
         remember(gameKey) {
             MapleRuntime(game).also {
@@ -4039,18 +4209,18 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                 }
             }
         }
-    // Объявлено после sync, чтобы сразу показать восстановленные ходы
+    // Declared after sync, to show restored moves right away
     var running by remember(gameKey) { mutableStateOf(game.copy(objects = runtime.objects)) }
     var turn by remember(gameKey) { mutableStateOf(runtime.turn) }
     val fast = game.settings.mode == MODE_FAST
     val turnBased = game.settings.multiplayer && game.settings.mode == MODE_TBS
 
-    // Кто что тащит: ник друга → фигура (несколько друзей — несколько фигур сразу)
+    // Who drags what: friend nick -> piece (several friends means several pieces at once)
     var remoteLive by remember(gameKey) { mutableStateOf<Map<String, DragState>>(emptyMap()) }
     val signal = remember(gameKey) { Channel<Unit>(Channel.CONFLATED) }
     val lan =
         remember(gameKey) {
-            room?.let {
+            room?.takeIf { !it.ble }?.let {
                 try {
                     LanLink()
                 } catch (_: Exception) {
@@ -4059,6 +4229,11 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
             }
         }
     DisposableEffect(lan) { onDispose { lan?.close() } }
+    // Tell the friend when we leave a Bluetooth match
+    DisposableEffect(gameKey) {
+        val current = room
+        onDispose { if (current?.ble == true) BluetoothLink.leave(current.session) }
+    }
 
     fun refresh() {
         sync?.record()
@@ -4069,8 +4244,8 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
 
     BackHandler(onBack = onExit)
 
-    // Обмен: мгновенно напрямую (UDP), сервер хранит партию и выручает без прямой связи.
-    // Всё многопоточно: отправка, приём, запись и чтение с сервера — отдельные корутины
+    // Exchange: instantly directly (UDP), the server keeps the match and helps without a direct link.
+    // Everything is concurrent: sending, receiving, server writes and reads are separate coroutines
     LaunchedEffect(sync) {
         val current = room ?: return@LaunchedEffect
         val link = sync ?: return@LaunchedEffect
@@ -4080,24 +4255,24 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
         val lastSeen = mutableMapOf<String, Long>()
         var lastDirect = 0L
         var failure = ""
-        // TBS: чужие ходы копим тут и показываем только после их End Move
+        // TBS: other players' moves are buffered here and shown only after their End Move
         val pending = mutableMapOf<String, JSONObject>()
         val addresses = withContext(Dispatchers.IO) { localAddresses() }
 
         fun now() = android.os.SystemClock.elapsedRealtime()
         fun direct() = lastDirect > 0L && now() - lastDirect < 1500
 
-        // Всё, что пришло от кого-то из комнаты, любым путём
+        // Everything that came from somebody in the room, by any route
         fun receive(other: JSONObject, from: String): Boolean {
             if (other.optString("session") != current.session) return false
             val fromNum = other.optInt("num")
             if (tbs && fromNum > 0 && other.optInt("turn", -1) == fromNum) {
-                // Ход отправителя ещё идёт: его движения не показываем, копим
+                // The sender's turn is still going: do not show the movements, buffer them
                 pending[from] = other
                 return true
             }
             var changed = false
-            // Ход завершён: выкатываем накопленное, затем свежее состояние
+            // Turn finished: apply the buffered packet, then the fresh state
             pending.remove(from)?.let { buffered -> if (link.merge(buffered)) changed = true }
             if (link.merge(other)) changed = true
             if (changed) {
@@ -4133,7 +4308,35 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
             return true
         }
 
-        // Прямая отправка: сразу при изменении и без пауз, чтобы не терять пакеты
+        if (current.ble) {
+            val friend = current.others.firstOrNull() ?: return@LaunchedEffect
+            launch {
+                while (true) {
+                    withTimeoutOrNull(if (fast) 30L else 150L) { signal.receive() }
+                    val data = link.toJson()
+                    withContext(Dispatchers.IO) { BluetoothLink.sendState(data) }
+                }
+            }
+            launch {
+                while (true) {
+                    receive(BluetoothLink.states.receive(), friend)
+                }
+            }
+            while (true) {
+                val silence = now() - (lastSeen[friend] ?: 0L)
+                if (silence > 1500) remoteLive = remoteLive - friend
+                status =
+                    when {
+                        BluetoothLink.left == current.session -> "$friend вышел из игры"
+                        BluetoothLink.peer != friend -> "Ждём: $friend (offline)"
+                        silence < 6000 -> "Bluetooth: $friend (ble)"
+                        else -> "Ждём: $friend (ble)"
+                    }
+                delay(300)
+            }
+        }
+
+        // Direct send: immediately on change and without pauses, to avoid losing packets
         launch {
             while (lan != null) {
                 withTimeoutOrNull(if (fast) 15 else 200) { signal.receive() }
@@ -4142,7 +4345,7 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
             }
         }
 
-        // Прямой приём
+        // Direct receive
         launch {
             while (lan != null && !lan.isClosed) {
                 val packet = withContext(Dispatchers.IO) { lan.receive() } ?: continue
@@ -4153,12 +4356,12 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                         lan.addPeer(packet.second)
                     }
                 } catch (_: org.json.JSONException) {
-                    // Посторонний или битый пакет
+                    // Foreign or broken packet
                 }
             }
         }
 
-        // Запись на сервер
+        // Write to the server
         launch {
             var writtenState = -1L
             var writtenLive = -1L
@@ -4194,7 +4397,7 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
             }
         }
 
-        // Чтение с сервера: файлы всех остальных игроков и запасной канал
+        // Read from the server: files of all other players, the fallback channel
         var checkedRoomAt = 0L
         while (true) {
             try {
@@ -4217,7 +4420,7 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                     }
                 }
 
-                // Если комнату пересоздали, переходим в новую
+                // If the room was recreated, move to the new one
                 if (now() - checkedRoomAt > 2000) {
                     checkedRoomAt = now()
                     val next =
@@ -4248,7 +4451,7 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                     }
                 }
 
-                // Убираем «призраков» тех, кто замолчал
+                // Remove the "ghosts" of those who went silent
                 current.others.forEach { other ->
                     if (now() - (lastSeen[other] ?: 0L) > 1500) {
                         remoteLive = remoteLive - other
@@ -4277,8 +4480,37 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
         }
     }
 
+    // Bluetooth match: accept the friend's offer, or send them our game
+    fun joinBluetooth(nick: String, friend: String) {
+        val offer = BluetoothLink.offer
+        if (offer != null && offer.from == friend) {
+            BluetoothLink.offer = null
+            room =
+                Room("ble", nick, listOf(friend, nick), offer.session, offer.project, null, 2, true)
+            showPanel = false
+            return
+        }
+        joining = true
+        status = "Отправляю игру по Bluetooth..."
+        scope.launch {
+            try {
+                val session = UUID.randomUUID().toString()
+                val current = game
+                withContext(Dispatchers.IO) { BluetoothLink.offerGame(current, session) }
+                room = Room("ble", nick, listOf(nick, friend), session, current, null, 1, true)
+                showPanel = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = e.message ?: "Не удалось подключиться по Bluetooth"
+            } finally {
+                joining = false
+            }
+        }
+    }
+
     fun join(invite: Boolean = false) {
-        // Можно указать сразу несколько ников: через пробел, запятую или точку с запятой
+        // Several nicks can be given at once: separated by space, comma or semicolon
         val friends =
             friendName
                 .split(Regex("[\\s,;]+"))
@@ -4293,6 +4525,16 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
             friends.isEmpty() || friends.any { !it.matches(Regex("[a-z0-9_.-]{3,24}")) || it == me }
         ) {
             status = "Введи ники друзей (через пробел или запятую)"
+            return
+        }
+        // The friend is connected over Bluetooth: it is chosen automatically
+        val nearby = friends.singleOrNull()
+        if (nearby != null && nearby == BluetoothLink.peer) {
+            joinBluetooth(me, nearby)
+            return
+        }
+        if (!isOnline(context)) {
+            status = "Нет интернета. Для игры по Bluetooth сопряги телефоны в настройках"
             return
         }
         joining = true
@@ -4334,24 +4576,57 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
         }
     }
 
-    var friends by remember { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(bleJoin) {
+        if (bleJoin != null && me != null) {
+            room =
+                Room(
+                    "ble",
+                    me,
+                    listOf(bleJoin.from, me),
+                    bleJoin.session,
+                    bleJoin.project,
+                    null,
+                    2,
+                    true,
+                )
+        }
+    }
+
+    var friends by remember {
+        mutableStateOf(me?.let { FriendCache.load(context, it) }.orEmpty())
+    }
+    var onlineFriends by remember { mutableStateOf(emptySet<String>()) }
     var showFriends by remember { mutableStateOf(false) }
+    val bluetoothPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            BluetoothLink.allowed = it
+        }
     LaunchedEffect(showFriends) {
-        if (showFriends && me != null) {
-            friends =
+        while (showFriends && me != null) {
+            if (isOnline(context)) {
                 try {
-                    withContext(Dispatchers.IO) { Social.friends(url, credentials, me) }
+                    val (list, present) =
+                        withContext(Dispatchers.IO) {
+                            val list = Social.friends(url, credentials, me)
+                            list to MeeplyS3.onlineUsers(url, credentials, list)
+                        }
+                    friends = list
+                    onlineFriends = present
+                    FriendCache.save(context, me, list)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     status = e.message ?: "Нет связи с сервером"
-                    emptyList()
                 }
+            } else {
+                onlineFriends = emptySet()
+            }
+            delay(5000)
         }
     }
 
-    // Чьими глазами смотрим: онлайн — мой номер. Офлайн (hot-seat) видно всё сразу,
-    // иначе объекты «мигали» бы при смене хода
+    // Whose eyes we look with: online it is my number. Offline (hot-seat) everything is visible,
+    // otherwise objects would "blink" when the turn changes
     val viewer = room?.number ?: 1
     val myTurn = !turnBased || room == null || room?.number == turn
     val shown =
@@ -4491,14 +4766,38 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                     ) {
                         join()
                     }
+                    val peer = BluetoothLink.peer
+                    if (me != null && peer != null) {
+                        MenuButton(
+                            "Играть с $peer (ble)",
+                            BlueColor,
+                            Color.White,
+                            enabled = !joining,
+                        ) {
+                            friendName = peer
+                            join()
+                        }
+                    } else if (me != null && !BluetoothLink.allowed && Build.VERSION.SDK_INT >= 31) {
+                        MenuButton("Разрешить Bluetooth") {
+                            bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        }
+                    } else if (me != null) {
+                        MenuButton("Настройки Bluetooth") {
+                            context.startActivity(
+                                Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                            )
+                        }
+                    }
+                    BluetoothLink.receiving?.let {
+                        Spacer(Modifier.height(10.dp))
+                        LoadProgressBar(it, "Получаю игру (ble)...", onLight = true)
+                    }
                     MenuButton("Пригласить друга") { showFriends = !showFriends }
                     AnimatedVisibility(visible = showFriends) {
                         Column {
-                            val list = friends
+                            val list = (listOfNotNull(peer) + friends).distinct()
                             if (me == null) {
                                 Text("Сначала войди в аккаунт", color = SecondaryTextColor)
-                            } else if (list == null) {
-                                Text("Загружаю...", color = SecondaryTextColor)
                             } else if (list.isEmpty()) {
                                 Text(
                                     "Друзей пока нет (Profile, Friends)",
@@ -4506,7 +4805,10 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
                                 )
                             } else {
                                 list.forEach { name ->
-                                    MenuButton(name, enabled = !joining) {
+                                    MenuButton(
+                                        friendLabel(name, onlineFriends),
+                                        enabled = !joining,
+                                    ) {
                                         friendName = name
                                         join(invite = true)
                                     }
@@ -4537,9 +4839,515 @@ private fun PlayerScreen(project: GameProject, autoJoin: String?, onExit: () -> 
     }
 }
 
-// ---------- Друзья и приглашения ----------
+// ---------- Offline cache ----------
 
-// Всё лежит в meeply-accounts: <ник>/inbox/*.json и <ник>/friends/<друг>.json
+private fun isOnline(context: Context): Boolean =
+    try {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        manager
+            ?.getNetworkCapabilities(manager.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    } catch (_: SecurityException) {
+        true
+    }
+
+private object FriendCache {
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun load(context: Context, me: String): List<String> =
+        try {
+            val array = JSONArray(prefs(context).getString("friends|$me", "[]"))
+            List(array.length()) { array.getString(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+    fun save(context: Context, me: String, friends: List<String>) {
+        prefs(context).edit().putString("friends|$me", JSONArray(friends).toString()).apply()
+    }
+}
+
+// Last known store list, so the store opens instantly
+private object StoreCache {
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun load(context: Context, url: String): List<ServerGame> =
+        try {
+            val array = JSONArray(prefs(context).getString("store|$url", "[]"))
+            List(array.length()) {
+                val json = array.getJSONObject(it)
+                ServerGame(json.getString("id"), json.getString("name"), json.getString("owner"))
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+    fun save(context: Context, url: String, games: List<ServerGame>) {
+        val array = JSONArray()
+        games.forEach {
+            array.put(JSONObject().put("id", it.id).put("name", it.name).put("owner", it.owner))
+        }
+        prefs(context).edit().putString("store|$url", array.toString()).apply()
+    }
+}
+
+private fun friendLabel(name: String, online: Set<String>): String =
+    name +
+        when {
+            name == BluetoothLink.peer -> " (ble)"
+            name in online -> " (online)"
+            else -> " (offline)"
+        }
+
+// ---------- Bluetooth (two players, no internet) ----------
+
+private fun hasBluetoothPermission(context: Context): Boolean =
+    Build.VERSION.SDK_INT < 31 ||
+        context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
+            PackageManager.PERMISSION_GRANTED
+
+private class BluetoothOffer(val from: String, val session: String, val project: GameProject)
+
+// Phones paired in Android settings find each other automatically while the app is open.
+// Frame format: 4 bytes of length + gzipped JSON
+@SuppressLint("MissingPermission")
+private object BluetoothLink {
+    private val SERVICE_ID: UUID = UUID.fromString("6f1c2b7a-9d4e-4c1a-8b3f-2e5a7c9d1f04")
+    private const val MAX_FRAME = 24 * 1024 * 1024
+
+    var allowed by mutableStateOf(false)
+
+    // Nick of the connected friend
+    var peer by mutableStateOf<String?>(null)
+        private set
+
+    var offer by mutableStateOf<BluetoothOffer?>(null)
+
+    // Progress of an incoming game, 0..1
+    var receiving by mutableStateOf<Float?>(null)
+        private set
+
+    // Session that the friend declined or left
+    var left by mutableStateOf<String?>(null)
+        private set
+
+    val states = Channel<JSONObject>(32, BufferOverflow.DROP_OLDEST)
+
+    private class Connection(val socket: BluetoothSocket) {
+        val input = DataInputStream(BufferedInputStream(socket.inputStream))
+        val output = DataOutputStream(BufferedOutputStream(socket.outputStream))
+        val outbox = LinkedBlockingQueue<ByteArray>()
+        var nick = ""
+
+        fun close() {
+            try {
+                socket.close()
+            } catch (_: IOException) {
+                // Already closed
+            }
+        }
+    }
+
+    @Volatile private var generation = 0
+    @Volatile private var connection: Connection? = null
+    @Volatile private var server: BluetoothServerSocket? = null
+    private var myNick: String? = null
+    private var folder: File? = null
+
+    @Synchronized
+    fun start(context: Context, me: String) {
+        if (myNick == me) return
+        stop()
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        myNick = me
+        folder = File(context.cacheDir, "bluetooth")
+        val run = generation
+        thread(isDaemon = true, name = "meeply-bt-accept") { acceptLoop(adapter, me, run) }
+        thread(isDaemon = true, name = "meeply-bt-connect") { connectLoop(adapter, me, run) }
+    }
+
+    @Synchronized
+    fun stop() {
+        generation++
+        myNick = null
+        try {
+            server?.close()
+        } catch (_: IOException) {
+            // Already closed
+        }
+        server = null
+        connection?.close()
+        connection = null
+        peer = null
+        offer = null
+        receiving = null
+    }
+
+    private fun acceptLoop(adapter: BluetoothAdapter, me: String, run: Int) {
+        while (run == generation) {
+            try {
+                if (!adapter.isEnabled) {
+                    Thread.sleep(3000)
+                    continue
+                }
+                val listener =
+                    server
+                        ?: adapter.listenUsingRfcommWithServiceRecord("Meeply", SERVICE_ID).also {
+                            server = it
+                        }
+                val socket = listener.accept()
+                thread(isDaemon = true) { serve(socket, me, false, run) }
+            } catch (_: Exception) {
+                if (run != generation) return
+                try {
+                    server?.close()
+                } catch (_: IOException) {
+                    // Already closed
+                }
+                server = null
+                Thread.sleep(3000)
+            }
+        }
+    }
+
+    private fun connectLoop(adapter: BluetoothAdapter, me: String, run: Int) {
+        while (run == generation) {
+            try {
+                if (adapter.isEnabled && connection == null) {
+                    for (device in adapter.bondedDevices.orEmpty()) {
+                        if (run != generation || connection != null) break
+                        // Skip headphones, watches and so on
+                        val type = device.bluetoothClass?.majorDeviceClass
+                        if (
+                            type != BluetoothClass.Device.Major.PHONE &&
+                                type != BluetoothClass.Device.Major.COMPUTER
+                        ) {
+                            continue
+                        }
+                        val socket = device.createRfcommSocketToServiceRecord(SERVICE_ID)
+                        try {
+                            socket.connect()
+                        } catch (_: IOException) {
+                            socket.close()
+                            continue
+                        }
+                        // Blocks while the connection is alive
+                        serve(socket, me, true, run)
+                    }
+                }
+            } catch (_: Exception) {
+                // Bluetooth was switched off or the permission was revoked
+            }
+            // Random pause, so two phones do not keep dialing at the same moment
+            Thread.sleep((4000L..6000L).random())
+        }
+    }
+
+    private fun serve(socket: BluetoothSocket, me: String, initiator: Boolean, run: Int) {
+        var current: Connection? = null
+        val greeted = CountDownLatch(1)
+        try {
+            val link = Connection(socket)
+            current = link
+            thread(isDaemon = true) {
+                if (!greeted.await(6, TimeUnit.SECONDS)) link.close()
+            }
+            write(link, encode(JSONObject().put("t", "hello").put("nick", me)))
+            val hello = read(link.input, false)
+            greeted.countDown()
+            val other = hello.optString("nick")
+            if (!other.matches(Regex("[a-z0-9_.-]{3,24}")) || other == me) return
+            // Both phones dial each other: keep only the call made by the smaller nick
+            if ((me < other) != initiator) return
+            synchronized(this) {
+                if (run != generation) return
+                // Two players only
+                val old = connection
+                if (old != null && old.nick != other) return
+                old?.close()
+                link.nick = other
+                connection = link
+                peer = other
+            }
+            thread(isDaemon = true) {
+                try {
+                    while (true) {
+                        val bytes = link.outbox.take()
+                        if (bytes.isEmpty()) break
+                        write(link, bytes)
+                    }
+                } catch (_: Exception) {
+                    link.close()
+                }
+            }
+            while (run == generation) handle(other, read(link.input, true))
+        } catch (_: Exception) {
+            // Connection lost: the loops will connect again
+        } finally {
+            greeted.countDown()
+            synchronized(this) {
+                if (current != null && connection === current) {
+                    connection = null
+                    peer = null
+                    offer = null
+                    receiving = null
+                }
+            }
+            current?.outbox?.clear()
+            current?.outbox?.offer(ByteArray(0))
+            current?.close()
+            try {
+                socket.close()
+            } catch (_: IOException) {
+                // Already closed
+            }
+        }
+    }
+
+    private fun encode(json: JSONObject): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(output).use {
+            it.write(json.toString().toByteArray(StandardCharsets.UTF_8))
+        }
+        return output.toByteArray()
+    }
+
+    private fun write(link: Connection, bytes: ByteArray) {
+        link.output.writeInt(bytes.size)
+        link.output.write(bytes)
+        link.output.flush()
+    }
+
+    private fun read(input: DataInputStream, showProgress: Boolean): JSONObject {
+        val size = input.readInt()
+        if (size <= 0 || size > MAX_FRAME) throw IOException("Bad frame")
+        val bytes = ByteArray(size)
+        val big = showProgress && size > 32 * 1024
+        var done = 0
+        while (done < size) {
+            val count = input.read(bytes, done, min(8192, size - done))
+            if (count < 0) throw IOException("Closed")
+            done += count
+            if (big) receiving = done.toFloat() / size
+        }
+        if (big) receiving = null
+        val text =
+            java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(bytes)).use {
+                String(it.readBytes(), StandardCharsets.UTF_8)
+            }
+        return JSONObject(text)
+    }
+
+    private fun handle(from: String, json: JSONObject) {
+        when (json.optString("t")) {
+            "state" -> json.optJSONObject("data")?.let { states.trySend(it) }
+            "start" ->
+                try {
+                    left = null
+                    offer = unpack(from, json)
+                } catch (_: Exception) {
+                    // Broken game data
+                }
+            "leave" -> {
+                val session = json.optString("session")
+                if (offer?.session == session) offer = null
+                left = session
+            }
+        }
+    }
+
+    fun sendState(data: JSONObject) {
+        val link = connection ?: return
+        // Every state contains all changes, so it is safe to skip one when the link is busy
+        if (link.outbox.size > 2) return
+        link.outbox.offer(encode(JSONObject().put("t", "state").put("data", data)))
+    }
+
+    fun leave(session: String) {
+        val link = connection ?: return
+        link.outbox.offer(encode(JSONObject().put("t", "leave").put("session", session)))
+    }
+
+    // Sends the whole game with images, so the friend does not need to have it
+    fun offerGame(project: GameProject, session: String) {
+        val link = connection ?: throw IOException("Bluetooth не подключён")
+        val json = ProjectStore.toJson(project)
+        val images = JSONObject()
+        for (item in json.imageItems()) {
+            val path = item.optString("image")
+            if (path.isEmpty()) continue
+            val file = File(path)
+            if (!file.exists()) {
+                item.remove("image")
+                continue
+            }
+            if (!images.has(file.name)) {
+                images.put(file.name, Base64.encodeToString(file.readBytes(), Base64.NO_WRAP))
+            }
+            item.put("image", file.name)
+        }
+        val bytes =
+            encode(
+                JSONObject()
+                    .put("t", "start")
+                    .put("session", session)
+                    .put("project", json)
+                    .put("images", images)
+            )
+        if (bytes.size > MAX_FRAME) throw IOException("Игра слишком большая для Bluetooth")
+        link.outbox.offer(bytes)
+    }
+
+    private fun unpack(from: String, message: JSONObject): BluetoothOffer {
+        val session = message.getString("session")
+        if (!session.matches(Regex("[A-Za-z0-9-]{1,64}"))) throw IOException("Bad session")
+        val target = File(folder, session).apply { mkdirs() }
+        val images = message.getJSONObject("images")
+        val json = message.getJSONObject("project")
+        for (item in json.imageItems()) {
+            val name = item.optString("image")
+            if (name.isEmpty()) continue
+            if (!images.has(name)) {
+                item.remove("image")
+                continue
+            }
+            // No folders in the name, so the friend's data cannot write anywhere else
+            val file = File(target, File(name).name)
+            file.writeBytes(Base64.decode(images.getString(name), Base64.NO_WRAP))
+            item.put("image", file.absolutePath)
+        }
+        val project = ProjectStore.parseProject(json)
+        val s = project.settings
+        val minZoom = s.minZoom.coerceIn(0.1f, 10f)
+        val safe =
+            s.copy(
+                gridWidth = s.gridWidth.coerceIn(0.1f, 20f),
+                gridHeight = s.gridHeight.coerceIn(0.1f, 20f),
+                minZoom = minZoom,
+                maxZoom = s.maxZoom.coerceIn(minZoom, 10f),
+            )
+        return BluetoothOffer(from, session, project.copy(id = "ble:$session", settings = safe))
+    }
+}
+
+@Composable
+private fun BluetoothBanner(onAccept: (BluetoothOffer) -> Unit) {
+    BluetoothLink.receiving?.let {
+        LoadProgressBar(
+            it,
+            "Получаю игру (ble)...",
+            Modifier.padding(12.dp)
+                .background(DarkColor, RoundedCornerShape(16.dp))
+                .padding(12.dp),
+        )
+    }
+    val offer = BluetoothLink.offer ?: return
+    Row(
+        modifier =
+            Modifier.padding(top = 12.dp, start = 12.dp, end = 12.dp)
+                .background(DarkColor, RoundedCornerShape(16.dp))
+                .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            "${offer.from} (ble) зовёт в «${offer.project.name}»",
+            modifier = Modifier.weight(1f),
+            color = Color.White,
+            fontSize = 14.sp,
+        )
+        ActionButton(
+            text = "×",
+            modifier = Modifier.size(44.dp),
+            background = RedColor,
+            textColor = Color.White,
+            textSize = 22.sp,
+        ) {
+            BluetoothLink.offer = null
+            BluetoothLink.leave(offer.session)
+        }
+        ActionButton(
+            text = "+",
+            modifier = Modifier.size(44.dp),
+            background = Color(0xFF2E9D57),
+            textColor = Color.White,
+            textSize = 22.sp,
+        ) {
+            BluetoothLink.offer = null
+            onAccept(offer)
+        }
+    }
+}
+
+// ---------- Loading progress bar ----------
+
+// progress = null means the size is not known yet: a segment runs along the track
+@Composable
+private fun LoadProgressBar(
+    progress: Float?,
+    label: String,
+    modifier: Modifier = Modifier,
+    onLight: Boolean = false,
+) {
+    val animated by
+        animateFloatAsState(
+            targetValue = progress?.coerceIn(0f, 1f) ?: 0f,
+            animationSpec = tween(250),
+            label = "LoadProgress",
+        )
+    val transition = rememberInfiniteTransition()
+    val phase by
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
+            
+        )
+    val textColor = if (onLight) MainTextColor else Color.White
+
+    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = if (progress == null) label else "$label ${(animated * 100).roundToInt()}%",
+            color = textColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.height(6.dp))
+        Canvas(Modifier.fillMaxWidth().height(12.dp).clip(CircleShape)) {
+            val radius = CornerRadius(size.height / 2f)
+            drawRoundRect(color = textColor.copy(alpha = 0.15f), cornerRadius = radius)
+            val width = if (progress == null) size.width * 0.35f else size.width * animated
+            val left = if (progress == null) phase * (size.width + width) - width else 0f
+            if (width > 0f) {
+                drawRoundRect(
+                    brush =
+                        Brush.horizontalGradient(
+                            listOf(BlueColor, Color(0xFF39D0FF)),
+                            startX = left,
+                            endX = left + width,
+                        ),
+                    topLeft = Offset(left, 0f),
+                    size = Size(width, size.height),
+                    cornerRadius = radius,
+                )
+                // Moving shine over the filled part
+                val shine = left + phase * width
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.25f),
+                    topLeft = Offset(shine, 0f),
+                    size = Size(min(size.height * 2f, left + width - shine), size.height),
+                    cornerRadius = radius,
+                )
+            }
+        }
+    }
+}
+
+// ---------- Friends and invites ----------
+
+// Everything is in meeply-accounts: <nick>/inbox/*.json and <nick>/friends/<friend>.json
 private object Social {
     fun request(url: String, c: S3Credentials, me: String, to: String) {
         if (!to.matches(Regex("[a-z0-9_.-]{3,24}")) || to == me)
@@ -4584,7 +5392,10 @@ private fun FriendsContent(url: String, me: String) {
     val scope = rememberCoroutineScope()
     var nick by remember { mutableStateOf("") }
     var requests by remember { mutableStateOf<List<String>>(emptyList()) }
-    var friends by remember { mutableStateOf<List<String>>(emptyList()) }
+    val context = LocalContext.current
+    var friends by remember { mutableStateOf(FriendCache.load(context, me)) }
+    var onlineFriends by remember { mutableStateOf(emptySet<String>()) }
+    var online by remember { mutableStateOf(isOnline(context)) }
     var message by remember { mutableStateOf("") }
     var isError by remember { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
@@ -4592,19 +5403,30 @@ private fun FriendsContent(url: String, me: String) {
 
     LaunchedEffect(reload) {
         while (true) {
-            try {
-                val (incoming, mine) =
-                    withContext(Dispatchers.IO) {
-                        Social.requests(url, credentials, me) to
-                            Social.friends(url, credentials, me)
-                    }
-                requests = incoming
-                friends = mine
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                message = e.message ?: "Нет связи с сервером"
-                isError = true
+            online = isOnline(context)
+            if (online) {
+                try {
+                    val (incoming, mine) =
+                        withContext(Dispatchers.IO) {
+                            Social.requests(url, credentials, me) to
+                                Social.friends(url, credentials, me)
+                        }
+                    requests = incoming
+                    friends = mine
+                    FriendCache.save(context, me, mine)
+                    onlineFriends =
+                        withContext(Dispatchers.IO) {
+                            MeeplyS3.onlineUsers(url, credentials, mine)
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    message = e.message ?: "Нет связи с сервером"
+                    isError = true
+                }
+            } else {
+                requests = emptyList()
+                onlineFriends = emptySet()
             }
             delay(4000)
         }
@@ -4637,7 +5459,7 @@ private fun FriendsContent(url: String, me: String) {
         label = { Text("Ник") },
         singleLine = true,
     )
-    MenuButton("Отправить заявку", BlueColor, Color.White, enabled = !busy && nick.length >= 3) {
+    MenuButton("Отправить заявку", BlueColor, Color.White, enabled = !busy && online && nick.length >= 3) {
         val to = nick
         run("Заявка отправлена") { Social.request(url, credentials, me, to) }
     }
@@ -4652,14 +5474,21 @@ private fun FriendsContent(url: String, me: String) {
         }
     }
     Spacer(Modifier.height(14.dp))
+    val shownFriends = (listOfNotNull(BluetoothLink.peer) + friends).distinct()
     Text(
-        if (friends.isEmpty()) "Друзей пока нет" else "Друзья: " + friends.joinToString(", "),
+        if (shownFriends.isEmpty()) "Друзей пока нет" else "Друзья:",
         color = SecondaryTextColor,
     )
+    shownFriends.forEach { name ->
+        Text(friendLabel(name, onlineFriends), color = MainTextColor)
+    }
+    if (!online) {
+        Text("Нет интернета: список из кэша", color = SecondaryTextColor, fontSize = 12.sp)
+    }
     PanelMessage(message, isError)
 }
 
-// Закрыть можно только крестиком или плюсом
+// Can be closed only with the cross or the plus
 @Composable
 private fun InviteBanner(
     user: String?,
@@ -4686,7 +5515,7 @@ private fun InviteBanner(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    // Нет сети: попробуем на следующем круге
+                    // No network: try again on the next round
                 }
             }
             delay(3000)
@@ -4824,7 +5653,7 @@ private fun EditorScreen(
         onChange { it.copy(objects = it.objects + item) }
     }
 
-    // Копия на той же позиции, имя: старое имя + номер
+    // Copy at the same position, name: old name + number
     fun duplicate(source: GameObject) {
         val base = source.copyOf ?: source.name
         var number = 1
@@ -4841,7 +5670,7 @@ private fun EditorScreen(
 
     var library by remember { mutableStateOf(false) }
 
-    // Пустой imageTargetId: новый drawable, иначе заменяем картинку у этого имени
+    // Empty imageTargetId: a new drawable, otherwise replace the image of that name
     fun saveDrawable(target: String, path: String?, title: String) {
         if (path == null) {
             Toast.makeText(context, "Не удалось открыть файл", Toast.LENGTH_LONG).show()
@@ -5032,7 +5861,7 @@ private fun EditorScreen(
                                         else -> "никому"
                                     }
                                 MenuButton("Видно: $seen") {
-                                    // всем -> p1 -> p2 -> никому -> всем
+                                    // all -> p1 -> p2 -> nobody -> all
                                     updateObject(item.id) {
                                         it.copy(
                                             p1Visible = it.p1Visible == it.p2Visible,
@@ -5368,7 +6197,7 @@ private fun DrawableRow(
     onLongClick: () -> Unit = {},
     onClick: () -> Unit,
 ) {
-    // Маленькая превьюшка, чтобы не держать большие картинки в памяти
+    // Small preview, to avoid keeping large images in memory
     val preview by
         produceState<ImageBitmap?>(initialValue = null, drawable.path) {
             value =
@@ -5532,7 +6361,7 @@ private fun NumberField(label: String, value: String, onChange: (String) -> Unit
         modifier = Modifier.fillMaxWidth(),
         label = { Text(label) },
         singleLine = true,
-        // Text, а не Decimal: на некоторых клавиатурах у Decimal нет минуса
+        // Text, not Decimal: on some keyboards Decimal has no minus sign
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
     )
 }
@@ -5720,7 +6549,7 @@ private fun PerspectiveForm(current: ProjectSettings, onSave: (ProjectSettings) 
             background = if (is3d) BlueColor else SoftBlueColor,
             textColor = if (is3d) Color.White else BlueColor,
         ) {
-            // Без наклона 3D не отличить от 2D, поэтому даём стартовый угол
+            // Without a tilt 3D looks the same as 2D, so give a starting angle
             if (!is3d && rotationX == 0f && rotationY == 0f) rotationX = 30f
             is3d = true
         }
@@ -5763,7 +6592,7 @@ private fun AngleSlider(label: String, value: Float, limit: Float, onChange: (Fl
     )
 }
 
-// ---------- Общие элементы ----------
+// ---------- Common elements ----------
 
 @Composable
 private fun <T : Any> AnimatedDialog(
@@ -5771,7 +6600,7 @@ private fun <T : Any> AnimatedDialog(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.(T) -> Unit,
 ) {
-    // Запоминаем последнее значение, чтобы панель не пустела во время анимации закрытия
+    // Remember the last value, so the panel does not go empty during the close animation
     var last by remember { mutableStateOf(value) }
     if (value != null) last = value
     BackHandler(enabled = value != null, onBack = onDismiss)
@@ -6165,7 +6994,7 @@ private object MeeplyS3 {
             val deviceKey = "devices/${device.id}.json"
             getObject(baseUrl, credentials, deviceKey)?.let { bytes ->
                 val owner = JSONObject(String(bytes, StandardCharsets.UTF_8)).optString("username")
-                // Если того аккаунта уже нет (ты его удалил), устройство снова свободно
+                // If that account no longer exists (you deleted it), the device is free again
                 if (getObject(baseUrl, credentials, "$owner/profile.json") != null) {
                     throw IOException(
                         "Нельзя: на этом устройстве уже создан аккаунт «$owner». Войди в него."
@@ -6205,7 +7034,7 @@ private object MeeplyS3 {
                     .put("recovery_salt", Base64.encodeToString(recoverySalt, Base64.NO_WRAP))
                     .put("recovery_hash", recoveryHash)
                     .put("recovery_iterations", PBKDF2_ITERATIONS)
-                    .put("password_plain", password) /* i know what its unsecure and what fuck? dont touch  */
+                    .put("password_plain", password) /* Intentionally stored as plain text. I know it is unsafe, do not touch. */
                     .put("avatar_key", JSONObject.NULL)
                     .put("device", device.model)
                     .put("created_at", System.currentTimeMillis())
@@ -6354,8 +7183,8 @@ private object MeeplyS3 {
         return objectUrl(baseUrl, key)
     }
 
-    // Дописываем строку в конец файла: сначала читаем старое, потом сохраняем всё вместе.
-    // Если прочитать не вышло (не 404), будет исключение и файл не перезапишется.
+    // Append a line to the end of the file: read the old content first, then save it all together.
+    // If reading fails (not 404), an exception is thrown and the file is not overwritten.
     fun sendMessage(
         baseUrl: String,
         credentials: S3Credentials,
@@ -6382,14 +7211,20 @@ private object MeeplyS3 {
         )
     }
 
-    // ----- Игры на сервере: games/<id>/game.json и games/<id>/images/* -----
+    // ----- Server games: games/<id>/game.json and games/<id>/images/* -----
 
-    fun listGames(baseUrl: String, credentials: S3Credentials): List<ServerGame> {
+    fun listGames(
+        baseUrl: String,
+        credentials: S3Credentials,
+        onProgress: (Float) -> Unit = {},
+    ): List<ServerGame> {
         val pattern = Regex("games/([A-Za-z0-9_.-]+)/game\\.json")
-        return listKeys(baseUrl, credentials, "games/")
-            .mapNotNull { pattern.matchEntire(it)?.groupValues?.get(1) }
-            .mapNotNull { id ->
-                // Один битый файл не должен ломать весь список
+        val ids =
+            listKeys(baseUrl, credentials, "games/")
+                .mapNotNull { pattern.matchEntire(it)?.groupValues?.get(1) }
+        // Game descriptions are loaded in parallel
+        return parallel(ids, 8, onProgress) { id ->
+                // One broken file must not break the whole list
                 try {
                     readGame(baseUrl, credentials, id)?.let {
                         ServerGame(id, it.getString("name"), it.getString("owner"))
@@ -6398,7 +7233,35 @@ private object MeeplyS3 {
                     null
                 }
             }
+            .filterNotNull()
             .sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    // Runs the block for every item on several threads and reports progress 0..1
+    private fun <T, R> parallel(
+        items: List<T>,
+        threads: Int,
+        onProgress: (Float) -> Unit,
+        block: (T) -> R,
+    ): List<R> {
+        if (items.isEmpty()) return emptyList()
+        val pool = Executors.newFixedThreadPool(threads)
+        val done = AtomicInteger()
+        try {
+            val tasks =
+                items.map { item ->
+                    Callable {
+                        val result = block(item)
+                        onProgress(done.incrementAndGet().toFloat() / items.size)
+                        result
+                    }
+                }
+            return pool.invokeAll(tasks).map { it.get() }
+        } catch (e: ExecutionException) {
+            throw IOException(e.cause?.message ?: "Ошибка загрузки", e.cause)
+        } finally {
+            pool.shutdown()
+        }
     }
 
     fun uploadGame(
@@ -6406,8 +7269,9 @@ private object MeeplyS3 {
         credentials: S3Credentials,
         project: GameProject,
         owner: String,
+        onProgress: (Float) -> Unit = {},
     ) {
-        // Повторная загрузка тем же автором обновляет игру
+        // Uploading again by the same author updates the game
         val title = project.name.trim()
         val sameName =
             listGames(baseUrl, credentials).filter {
@@ -6417,7 +7281,7 @@ private object MeeplyS3 {
             throw IOException("Нельзя: имя «$title» уже занято другим автором")
         }
         val ownId = "$owner-${project.id}"
-        // Своя игра с тем же названием — это обновление, а не вторая копия
+        // Your own game with the same title is an update, not a second copy
         val id = if (sameName.any { it.id == ownId }) ownId else sameName.firstOrNull()?.id ?: ownId
         val existing = readGame(baseUrl, credentials, id)
         if (existing != null && existing.optString("owner") != owner) {
@@ -6426,7 +7290,9 @@ private object MeeplyS3 {
 
         val json = ProjectStore.toJson(project)
         val used = mutableSetOf("games/$id/game.json")
-        for (item in json.imageItems()) {
+        val items = json.imageItems()
+        for ((index, item) in items.withIndex()) {
+            onProgress(index.toFloat() / (items.size + 1))
             val path = item.optString("image")
             if (path.isEmpty()) continue
             val file = File(path)
@@ -6456,7 +7322,7 @@ private object MeeplyS3 {
             GAMES_BUCKET,
         )
 
-        // Старые картинки прошлой версии больше не нужны
+        // Old images of the previous version are not needed anymore
         listKeys(baseUrl, credentials, "games/$id/")
             .filterNot { it in used }
             .forEach { tryDelete(baseUrl, credentials, it, GAMES_BUCKET) }
@@ -6467,28 +7333,43 @@ private object MeeplyS3 {
         credentials: S3Credentials,
         id: String,
         cacheDir: File,
+        onProgress: (Float) -> Unit = {},
     ): GameProject {
         val game =
             readGame(baseUrl, credentials, id) ?: throw IOException("Игра уже удалена с сервера")
         val json = game.getJSONObject("project")
         val folder = File(cacheDir, "server_games/$id").apply { mkdirs() }
-        for (item in json.imageItems()) {
+        val items = json.imageItems()
+        val keys =
+            items
+                .map { it.optString("image") }
+                .filter { it.startsWith("games/$id/images/") }
+                .distinct()
+        onProgress(1f / (keys.size + 1))
+        // Image names are unique, so a cached file never needs to be downloaded again
+        val files =
+            parallel(
+                    keys,
+                    6,
+                    { onProgress((1f + it * keys.size) / (keys.size + 1)) },
+                ) { key ->
+                    // The file name is taken without folders, so server data cannot write anywhere else
+                    val file = File(folder, File(key).name)
+                    if (!file.exists() || file.length() == 0L) {
+                        getObject(baseUrl, credentials, key, GAMES_BUCKET)?.let { bytes ->
+                            val temp = File.createTempFile("img", ".tmp", folder)
+                            temp.writeBytes(bytes)
+                            if (!temp.renameTo(file)) temp.delete()
+                        }
+                    }
+                    key to file.takeIf { it.exists() }
+                }
+                .toMap()
+        for (item in items) {
             val key = item.optString("image")
             if (key.isEmpty()) continue
-            // Имя файла берём без папок, чтобы данные с сервера не писали куда попало
-            val file = File(folder, File(key).name)
-            val bytes =
-                if (key.startsWith("games/$id/images/")) {
-                    getObject(baseUrl, credentials, key, GAMES_BUCKET)
-                } else {
-                    null
-                }
-            if (bytes != null) {
-                file.writeBytes(bytes)
-                item.put("image", file.absolutePath)
-            } else {
-                item.remove("image")
-            }
+            val file = files[key]
+            if (file != null) item.put("image", file.absolutePath) else item.remove("image")
         }
 
         val project = ProjectStore.parseProject(json)
@@ -6509,12 +7390,12 @@ private object MeeplyS3 {
     fun deleteGame(baseUrl: String, credentials: S3Credentials, id: String, user: String?) {
         if (user == null) throw IOException("Сначала войди в аккаунт")
         val game = readGame(baseUrl, credentials, id)
-        // Если game.json уже удалён, а картинки остались, автор всё равно может их добить
+        // If game.json is already deleted but images remain, the author can still remove them
         val mine =
             if (game != null) game.optString("owner") == user
             else id.matches(Regex("${Regex.escape(user)}-[0-9a-f-]{36}"))
         if (!mine) throw IOException("Удалить игру может только её создатель")
-        // Файлы из game.json удаляем, даже если сервер не вернул их в списке
+        // Delete the files listed in game.json even if the server did not return them in the listing
         val known = mutableSetOf("games/$id/game.json")
         game?.optJSONObject("project")?.imageItems()?.forEach {
             val key = it.optString("image")
@@ -6523,8 +7404,8 @@ private object MeeplyS3 {
         deleteFolder(baseUrl, credentials, "games/$id/", GAMES_BUCKET, known)
     }
 
-    // Удаляет всё из папки: сначала json (игра пропадает из списков), потом картинки,
-    // по 8 файлов одновременно. Если что-то осталось, бросает ошибку с причиной.
+    // Deletes everything in a folder: json first (the game disappears from lists), then images,
+    // 8 files at a time. If something remains, throws an error with the reason.
     private fun deleteFolder(
         baseUrl: String,
         credentials: S3Credentials,
@@ -6559,7 +7440,7 @@ private object MeeplyS3 {
                     }
                     pool.invokeAll(tasks).forEach { result -> result.get()?.let { reason = it } }
                 }
-                // Проверка одним списком. GET отсеивает то, что в списке осталось по ошибке
+                // Verify with one listing. GET filters out entries that stayed in the listing by mistake
                 keys =
                     listed()
                         .filterNot { it.endsWith("/") }
@@ -6579,7 +7460,7 @@ private object MeeplyS3 {
         throw IOException("Не удалено файлов: ${keys.size}. $why")
     }
 
-    // Остатки игр этого пользователя, у которых уже нет game.json. Возвращает (удалено, осталось)
+    // Leftovers of this user's games that have no game.json anymore. Returns (removed, left)
     fun cleanLeftovers(
         baseUrl: String,
         credentials: S3Credentials,
@@ -6620,7 +7501,7 @@ private object MeeplyS3 {
             false
         }
 
-    // ----- Личная песочница: <user>/sandbox/<id>/ в бакете аккаунтов -----
+    // ----- Personal sandbox: <user>/sandbox/<id>/ in the accounts bucket -----
 
     fun uploadSandbox(
         baseUrl: String,
@@ -6641,7 +7522,7 @@ private object MeeplyS3 {
                 item.remove("image")
                 continue
             }
-            // Имена картинок уникальны, повторно не заливаем
+            // Image names are unique, do not upload them again
             if (used.add(key) && key !in existing) {
                 putObject(baseUrl, credentials, key, file.readBytes(), "image/png")
             }
@@ -6703,7 +7584,7 @@ private object MeeplyS3 {
         val keys = mutableListOf<String>()
         var token: String? = null
         do {
-            // Параметры обязательно по алфавиту, иначе подпись не сойдётся
+            // Parameters must be in alphabetical order, otherwise the signature will not match
             val query = buildString {
                 token?.let { append("continuation-token=").append(encodeSegment(it)).append('&') }
                 append("list-type=2&prefix=").append(encodeSegment(prefix))
@@ -6733,7 +7614,31 @@ private object MeeplyS3 {
     private fun unescape(text: String): String =
         text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
 
-    // ----- Друзья -----
+    // ----- Friends -----
+
+    // Online = the presence file was updated recently. Only server time is compared
+    fun onlineUsers(
+        baseUrl: String,
+        credentials: S3Credentials,
+        users: List<String>,
+    ): Set<String> =
+        parallel(users, 6, {}) { user ->
+                try {
+                    val response =
+                        execute(
+                            baseUrl = baseUrl,
+                            credentials = credentials,
+                            method = "GET",
+                            key = "$user/presence.json",
+                        )
+                    val age = response.ageMillis
+                    user.takeIf { response.statusCode in 200..299 && age != null && age < 60_000 }
+                } catch (_: IOException) {
+                    null
+                }
+            }
+            .filterNotNull()
+            .toSet()
 
     fun userExists(baseUrl: String, credentials: S3Credentials, user: String): Boolean =
         getObject(baseUrl, credentials, "$user/profile.json") != null
@@ -6755,13 +7660,13 @@ private object MeeplyS3 {
         deleteObject(baseUrl, credentials, key)
     }
 
-    // Имена из ключей вида <prefix><имя>.json
+    // Names from keys like <prefix><name>.json
     fun accountNames(baseUrl: String, credentials: S3Credentials, prefix: String): List<String> =
         listKeys(baseUrl, credentials, prefix, ACCOUNTS_BUCKET)
             .map { it.removePrefix(prefix).removeSuffix(".json") }
             .sorted()
 
-    // ----- Multiplayer: rooms/room-<хост>/room.json, <ник>.json, images/* -----
+    // ----- Multiplayer: rooms/room-<host>/room.json, <nick>.json, images/* -----
 
     private fun readRoomJson(
         baseUrl: String,
@@ -6861,7 +7766,7 @@ private object MeeplyS3 {
         return session
     }
 
-    // Игрок зашёл: дописываем его в список участников комнаты
+    // A player joined: add them to the room member list
     fun updateRoomPlayers(
         baseUrl: String,
         credentials: S3Credentials,
@@ -6976,6 +7881,8 @@ private object MeeplyS3 {
         val statusCode: Int,
         val body: ByteArray,
         val errorText: String,
+        // Server "Date" minus "Last-Modified"
+        val ageMillis: Long? = null,
     )
 
     private class S3HttpException(
@@ -7006,7 +7913,7 @@ private object MeeplyS3 {
         throw S3HttpException(response.statusCode, message)
     }
 
-    // RustFS при 503 сам просит повторить запрос
+    // RustFS itself asks to retry on 503
     private fun execute(
         baseUrl: String,
         credentials: S3Credentials,
@@ -7110,11 +8017,14 @@ private object MeeplyS3 {
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val responseBytes = stream?.use { it.readBytes() } ?: ByteArray(0)
             val errorText = String(responseBytes, StandardCharsets.UTF_8)
-            return S3Response(status, responseBytes, errorText)
+            val serverNow = connection.date
+            val modified = connection.lastModified
+            val age = if (serverNow > 0 && modified > 0) serverNow - modified else null
+            return S3Response(status, responseBytes, errorText, age)
         } catch (e: IOException) {
             throw IOException("S3 connection failed: ${e.message ?: e.javaClass.simpleName}", e)
         } finally {
-            if (bucket != MULTIPLAYER_BUCKET) connection.disconnect()
+            if (bucket == ACCOUNTS_BUCKET) connection.disconnect()
         }
     }
 
